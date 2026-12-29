@@ -1,13 +1,13 @@
-// Hands browser downloads to the Zand DM app through native messaging.
+// Hands browser downloads to the ZandFuse app through native messaging.
 // If the app cannot take one, the browser simply carries on with it.
-const HOST = "com.zanddm.host";
+const HOST = "com.zandfuse.host";
 
 const enabled = async () => (await chrome.storage.local.get({ on: true })).on;
 
 async function showState() {
   const on = await enabled();
   chrome.action.setBadgeText({ text: on ? "" : "off" });
-  chrome.action.setTitle({ title: on ? "Zand DM catches downloads. Click to switch off." : "Zand DM is off. Click to switch on." });
+  chrome.action.setTitle({ title: on ? "ZandFuse catches downloads. Click to switch off." : "ZandFuse is off. Click to switch on." });
 }
 
 function ask(message) {
@@ -40,7 +40,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({ id: "link", title: "Download with Zand DM", contexts: ["link", "image", "video", "audio"] });
+  chrome.contextMenus.create({ id: "link", title: "Download with ZandFuse", contexts: ["link", "image", "video", "audio"] });
   showState();
 });
 chrome.runtime.onStartup.addListener(showState);

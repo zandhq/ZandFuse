@@ -1,0 +1,36 @@
+name: Something does not work
+description: A download, a connection or the app does not behave
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      placeholder: "Example: the download stayed at 0% after I plugged in my phone."
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it too?
+      placeholder: "1. ...  2. ...  A link that shows the problem helps a lot."
+  - type: input
+    id: version
+    attributes:
+      label: ZandFuse version
+      description: At the bottom of Settings
+    validations: { required: true }
+  - type: checkboxes
+    id: links
+    attributes:
+      label: Which connections were in use?
+      options:
+        - label: Cable
+        - label: Wi-Fi
+        - label: Phone (USB or hotspot)
+        - label: Mobile data stick or card
+        - label: A VPN was on
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: "Screenshots help. Turn on Settings > Hide network names first, so your Wi-Fi name stays private."

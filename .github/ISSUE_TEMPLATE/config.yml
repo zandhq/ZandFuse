@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question, or how it works with your setup
+    url: https://github.com/zandhq/ZandFuse/discussions
+    about: Routers, phones, VPNs, speeds. Good or bad, it helps others.
+  - name: Security problem
+    url: https://github.com/zandhq/ZandFuse/security/advisories/new
+    about: Please report it privately here, not as a public issue.

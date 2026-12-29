@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="ZandFuse.App.Pages.AppsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:pages="using:ZandFuse.App.Pages">
+    <Grid Padding="28,20,28,0" RowSpacing="12" MaxWidth="1156">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="240" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <TextBlock Text="Apps" Style="{StaticResource TitleTextBlockStyle}" />
+            <AutoSuggestBox x:Name="Search" Grid.Column="1" PlaceholderText="Find an app" QueryIcon="Find" VerticalAlignment="Center" TextChanged="OnSearch" />
+            <Button Grid.Column="2" VerticalAlignment="Center" Click="OnAddApp">
+                <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE710;" FontSize="14" /><TextBlock Text="Add app" /></StackPanel>
+            </Button>
+        </Grid>
+        <InfoBar x:Name="Bar" Grid.Row="1" IsClosable="False" Severity="Informational" Title="Set up routing first" Message="Choosing a connection per app needs the background service. You can turn it on from Overview." />
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="16,10">
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <FontIcon Glyph="&#xE71D;" FontSize="20" Margin="6,0" />
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="All other apps" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock Text="Used by every app without its own choice below" Style="{StaticResource Quiet}" />
+                </StackPanel>
+                <DropDownButton x:Name="DefaultButton" Grid.Column="2" MinWidth="230" HorizontalContentAlignment="Left" Click="OnDefault" AutomationProperties.Name="Connection for all other apps" />
+            </Grid>
+        </Border>
+        <ListView x:Name="List" Grid.Row="3" SelectionMode="None" Padding="0,0,0,24" ItemContainerTransitions="{x:Null}">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="Margin" Value="0,2" />
+                    <Setter Property="IsTabStop" Value="False" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="pages:AppRow">
+                    <Border Style="{StaticResource Card}" Padding="16,10">
+                        <Grid ColumnSpacing="14">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <Grid Width="32" Height="32">
+                                <FontIcon Glyph="&#xECAA;" FontSize="22" Visibility="{x:Bind NoIcon, Mode=OneWay}" />
+                                <Image Source="{x:Bind Icon, Mode=OneWay}" />
+                            </Grid>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind Detail, Mode=OneWay}" Style="{StaticResource Quiet}" ToolTipService.ToolTip="{x:Bind Path}" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" Text="{x:Bind Speed, Mode=OneWay}" VerticalAlignment="Center" MinWidth="90" HorizontalTextAlignment="Right" />
+                            <ToggleButton Grid.Column="3" IsChecked="{x:Bind Strict, Mode=OneWay}" Visibility="{x:Bind StrictVisible, Mode=OneWay}" Click="OnStrict" Tag="{x:Bind}" Padding="8" VerticalAlignment="Center"
+                                          ToolTipService.ToolTip="Never use another connection: stay offline when this one is down" AutomationProperties.Name="Never use another connection">
+                                <FontIcon Glyph="&#xE72E;" FontSize="14" />
+                            </ToggleButton>
+                            <DropDownButton Grid.Column="4" MinWidth="230" HorizontalContentAlignment="Left" Click="OnChoose" Tag="{x:Bind}" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind ChoiceLabel, Mode=OneWay}">
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <FontIcon Glyph="{x:Bind Glyph, Mode=OneWay}" FontSize="16" />
+                                    <TextBlock Text="{x:Bind Choice, Mode=OneWay}" MaxWidth="170" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </DropDownButton>
+                        </Grid>
+                    </Border>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+    </Grid>
+</Page>

@@ -16,17 +16,22 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Zand Download Manager Setup")]
-[assembly: AssemblyProduct("Zand Download Manager")]
+[assembly: AssemblyTitle("ZandFuse Setup")]
+[assembly: AssemblyProduct("ZandFuse")]
 
 internal static class Setup
 {
-    private const string Product = "Zand Download Manager", Version = BuildInfo.Version; // BuildInfo is written by build.ps1
-    private const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ZandDM";
+    private const string Product = "ZandFuse", Version = BuildInfo.Version; // BuildInfo is written by build.ps1
+    private const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ZandFuse";
     private static readonly string Target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Product);
-    private static readonly string Shortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "Zand Download Manager.lnk");
-    private static readonly string AppExe = Path.Combine(Target, "ZandDM.exe");
-    private static readonly string ServiceExe = Path.Combine(Target, "ZandDM.Service.exe");
+    private static readonly string Shortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "ZandFuse.lnk");
+    private static readonly string AppExe = Path.Combine(Target, "ZandFuse.exe");
+    private static readonly string ServiceExe = Path.Combine(Target, "ZandFuse.Service.exe");
+    // Up to version 1.1.3 the app had another name. Installing over it takes its data along and removes it.
+    private const string OldProduct = "Zand Download Manager", OldKey = @"SOFTWARE\ZandDM", NewKey = @"SOFTWARE\ZandFuse";
+    private static readonly string OldTarget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), OldProduct);
+    private static readonly string OldAppExe = Path.Combine(OldTarget, "ZandDM.exe");
+    private static readonly string OldServiceExe = Path.Combine(OldTarget, "ZandDM.Service.exe");
     private static string _error;
 
     private static bool HasPayload { get { return Assembly.GetExecutingAssembly().GetManifestResourceInfo("payload.zip") != null; } }
@@ -58,7 +63,7 @@ internal static class Setup
         catch (Exception e)
         {
             // Only administrators can write here, so nobody can plant a message or a link for us to follow.
-            try { using (var k = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\ZandDM")) k.SetValue("SetupError", e.Message); } catch (Exception) { }
+            try { using (var k = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\ZandFuse")) k.SetValue("SetupError", e.Message); } catch (Exception) { }
             return 1;
         }
     }
@@ -82,9 +87,9 @@ internal static class Setup
         CloseApp();
         int code = Elevate("/elevated-remove");
         if (code != 0) return code;
-        using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true)) if (run != null) run.DeleteValue("ZandDM", false);
+        using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true)) if (run != null) run.DeleteValue("ZandFuse", false);
         foreach (string browser in new[] { @"Google\Chrome", @"Microsoft\Edge", @"BraveSoftware\Brave-Browser", "Chromium" })
-            Registry.CurrentUser.DeleteSubKeyTree(@"Software\" + browser + @"\NativeMessagingHosts\com.zanddm.host", false);
+            Registry.CurrentUser.DeleteSubKeyTree(@"Software\" + browser + @"\NativeMessagingHosts\com.zandfuse.host", false);
         string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Product);
         if (forget && Directory.Exists(data)) try { Directory.Delete(data, true); } catch (IOException) { }
         return 0;
@@ -93,17 +98,27 @@ internal static class Setup
     /// <summary>Asks the running app to save its downloads and close.</summary>
     private static void CloseApp()
     {
-        if (!File.Exists(AppExe)) return;
-        try { using (var p = Process.Start(new ProcessStartInfo(AppExe, "--exit") { UseShellExecute = false })) p.WaitForExit(5000); }
-        catch (System.ComponentModel.Win32Exception) { return; }
-        for (int i = 0; i < 60 && Running(); i++) Thread.Sleep(200);
+        foreach (string exe in new[] { AppExe, OldAppExe })
+        {
+            if (!File.Exists(exe)) continue;
+            try { using (var p = Process.Start(new ProcessStartInfo(exe, "--exit") { UseShellExecute = false })) p.WaitForExit(5000); }
+            catch (System.ComponentModel.Win32Exception) { continue; }
+            for (int i = 0; i < 60 && Running(exe); i++) Thread.Sleep(200);
+        }
     }
 
-    private static bool Running()
+    private static bool Running(string exe)
     {
-        foreach (var p in Process.GetProcessesByName("ZandDM"))
-            using (p) try { if (string.Equals(p.MainModule.FileName, AppExe, StringComparison.OrdinalIgnoreCase)) return true; } catch (Exception) { }
+        foreach (var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
+            using (p) try { if (string.Equals(p.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) return true; } catch (Exception) { }
         return false;
+    }
+
+    /// <summary>Given up: brings back the version that was running before.</summary>
+    private static void Reopen()
+    {
+        string exe = File.Exists(AppExe) ? AppExe : OldAppExe;
+        if (File.Exists(exe) && !Running(exe)) Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe) }).Dispose();
     }
 
     private static int Elevate(string arguments)
@@ -114,7 +129,7 @@ internal static class Setup
             {
                 p.WaitForExit();
                 if (p.ExitCode != 0)
-                    using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\ZandDM")) _error = k == null ? "Something went wrong." : (k.GetValue("SetupError") as string) ?? "Something went wrong.";
+                    using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\ZandFuse")) _error = k == null ? "Something went wrong." : (k.GetValue("SetupError") as string) ?? "Something went wrong.";
                 return p.ExitCode;
             }
         }
@@ -130,8 +145,8 @@ internal static class Setup
         using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Read)) zip.ExtractToDirectory(fresh);
 
-        bool service = File.Exists(ServiceExe), update = Directory.Exists(Target);
-        if (service) StopService();
+        bool service = File.Exists(ServiceExe), update = Directory.Exists(Target), renamed = !update && File.Exists(OldServiceExe);
+        if (service || renamed) StopService();
         try { if (update) Retry(delegate { Directory.Move(Target, old); }, "Something still uses the program folder. Close other windows that show it and try again."); }
         catch (Exception)
         {
@@ -143,21 +158,23 @@ internal static class Setup
         try
         {
             Retry(delegate { Directory.Move(fresh, Target); }, "The program folder could not be created.");
+            if (renamed) TakeOver();
             int code = Run(ServiceExe, "--install " + owner);
             if (code != 0) throw new InvalidOperationException("The background service could not be started (code " + code + ").");
         }
         catch (Exception)
         {
             // Put the previous version back rather than leave nothing.
-            if (update)
+            if (update || renamed)
             {
                 StopService();
                 if (Directory.Exists(Target)) Directory.Delete(Target, true);
-                Directory.Move(old, Target);
-                Run(ServiceExe, "--install " + owner);
+                if (update) Directory.Move(old, Target);
+                Run(update ? ServiceExe : OldServiceExe, "--install " + owner);
             }
             throw;
         }
+        if (renamed) RemoveOldName();
         if (Directory.Exists(old)) try { Directory.Delete(old, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
 
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
@@ -186,18 +203,18 @@ internal static class Setup
 
     private static void Remove()
     {
-        // Also puts Windows' own Wi-Fi setting back if Zand DM had changed it.
+        // Also puts Windows' own Wi-Fi setting back if ZandFuse had changed it.
         int code = Run(ServiceExe, "--uninstall");
         if (code != 0) throw new InvalidOperationException("The background service could not be removed (code " + code + ").");
         File.Delete(Shortcut);
         Registry.LocalMachine.DeleteSubKeyTree(UninstallKey, false);
-        Registry.LocalMachine.DeleteSubKeyTree(@"SOFTWARE\ZandDM", false);
-        string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), Product);
+        Registry.LocalMachine.DeleteSubKeyTree(@"SOFTWARE\ZandFuse", false);
+        string data = SharedData(Product);
         if (Directory.Exists(data)) Directory.Delete(data, true);
 
         string self = Application.ExecutablePath;
         foreach (string f in Directory.GetFiles(Target, "*", SearchOption.AllDirectories))
-            if (!string.Equals(f, self, StringComparison.OrdinalIgnoreCase)) Retry(delegate { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); }, "Zand DM is still in use. Close it and try again.");
+            if (!string.Equals(f, self, StringComparison.OrdinalIgnoreCase)) Retry(delegate { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); }, "ZandFuse is still in use. Close it and try again.");
         // A running program cannot delete itself; Windows' own shell clears the folder a moment later.
         string cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
         Process.Start(new ProcessStartInfo(cmd, "/d /c ping -n 4 127.0.0.1 >nul & rd /s /q \"" + Target + "\"") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory });
@@ -206,7 +223,29 @@ internal static class Setup
     private static void StopService()
     {
         Run(Path.Combine(Environment.SystemDirectory, "sc.exe"), "stop ZandMultiNet");
-        for (int i = 0; i < 100 && Process.GetProcessesByName("ZandDM.Service").Length > 0; i++) Thread.Sleep(150);
+        for (int i = 0; i < 100 && Process.GetProcessesByName("ZandFuse.Service").Length + Process.GetProcessesByName("ZandDM.Service").Length > 0; i++) Thread.Sleep(150);
+    }
+
+    private static string SharedData(string product) { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), product); }
+
+    /// <summary>Copies rules, monthly usage and the remembered Windows Wi-Fi setting. The old ones stay until all went well.</summary>
+    private static void TakeOver()
+    {
+        using (var from = Registry.LocalMachine.OpenSubKey(OldKey))
+        using (var to = Registry.LocalMachine.CreateSubKey(NewKey))
+            if (from != null) foreach (string name in from.GetValueNames()) to.SetValue(name, from.GetValue(name), from.GetValueKind(name));
+        if (!Directory.Exists(SharedData(OldProduct))) return;
+        Directory.CreateDirectory(SharedData(Product));
+        foreach (string f in Directory.GetFiles(SharedData(OldProduct))) File.Copy(f, Path.Combine(SharedData(Product), Path.GetFileName(f)), true);
+    }
+
+    private static void RemoveOldName()
+    {
+        File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), OldProduct + ".lnk"));
+        Registry.LocalMachine.DeleteSubKeyTree(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ZandDM", false);
+        Registry.LocalMachine.DeleteSubKeyTree(OldKey, false);
+        foreach (string folder in new[] { SharedData(OldProduct), OldTarget })
+            try { if (Directory.Exists(folder)) Directory.Delete(folder, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
     private static int Run(string exe, string arguments)
@@ -245,7 +284,7 @@ internal static class Setup
             _install = install;
             _update = update;
             AutoScaleMode = AutoScaleMode.None; // scaled by hand below, once everything is in place
-            Text = install ? "Zand Download Manager Setup" : "Remove Zand Download Manager";
+            Text = install ? "ZandFuse Setup" : "Remove ZandFuse";
             Font = new Font("Segoe UI", 9.75f);
             BackColor = Color.White;
             ForeColor = Color.FromArgb(28, 28, 28);
@@ -256,7 +295,7 @@ internal static class Setup
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
             var logo = new PictureBox { Image = new Icon(Icon, 48, 48).ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom, Bounds = new Rectangle(24, 26, 48, 48) };
-            _title = new Label { Text = install ? "Install Zand Download Manager" : "Remove Zand Download Manager?", Font = new Font("Segoe UI Semibold", 15f), Bounds = new Rectangle(86, 22, 370, 32) };
+            _title = new Label { Text = install ? "Install ZandFuse" : "Remove ZandFuse?", Font = new Font("Segoe UI Semibold", 15f), Bounds = new Rectangle(86, 22, 370, 32) };
             _text = new Label
             {
                 Bounds = new Rectangle(88, 58, 368, 72),
@@ -276,8 +315,7 @@ internal static class Setup
             FormClosing += delegate(object s, FormClosingEventArgs e) { if (_bar.Visible) e.Cancel = true; };
             if (!update) return;
             Shown += OnGo;
-            // Given up: bring back the version that was running before.
-            FormClosed += delegate { if (!_finished && File.Exists(AppExe) && !Running()) Process.Start(new ProcessStartInfo(AppExe) { UseShellExecute = true, WorkingDirectory = Target }).Dispose(); };
+            FormClosed += delegate { if (!_finished) Reopen(); };
         }
 
         private async void OnGo(object sender, EventArgs e)
@@ -296,7 +334,7 @@ internal static class Setup
             {
                 _finished = true;
                 if (_update) { Close(); return; }
-                _title.Text = _install ? "Zand Download Manager is ready" : "Zand Download Manager was removed";
+                _title.Text = _install ? "ZandFuse is ready" : "ZandFuse was removed";
                 _text.Text = _install ? "It is open now. You can find it in the Start menu later." : "Thanks for trying it.";
                 _go.Text = "Done";
                 _close.Visible = false;
