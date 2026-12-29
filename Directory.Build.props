@@ -11,12 +11,13 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>false</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <Version>1.1.2</Version>
+    <Version>1.1.3</Version>
     <Company>Zand</Company>
     <Product>Zand Download Manager</Product>
-    <!-- Where the app looks for new versions. Change the first line in a fork. -->
-    <GitHubRepository>kingstar8405-byte/ZandDM</GitHubRepository>
-    <UpdateFeed Condition="'$(UpdateFeed)' == ''">https://api.github.com/repos/$(GitHubRepository)/releases/latest</UpdateFeed>
+    <!-- Where the app looks for new versions. The number stays the same when the owner or the project is renamed.
+         In a fork, use the "id" from https://api.github.com/repos/<owner>/<name>. -->
+    <GitHubRepositoryId>1517285692</GitHubRepositoryId>
+    <UpdateFeed Condition="'$(UpdateFeed)' == ''">https://api.github.com/repositories/$(GitHubRepositoryId)/releases/latest</UpdateFeed>
     <!-- Build output can live outside the source tree (keeps paths short). -->
     <ArtifactsPath Condition="'$(ZANDDM_OUT)' != ''">$(ZANDDM_OUT)</ArtifactsPath>
   </PropertyGroup>

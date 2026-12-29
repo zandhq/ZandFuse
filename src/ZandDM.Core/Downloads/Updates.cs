@@ -57,7 +57,7 @@ public sealed class Updates(LinkMonitor links, Func<RoutingConfig> config, strin
                 var installer = new Uri(a.GetProperty("browser_download_url").GetString()!);
                 var page = new Uri(r.GetProperty("html_url").GetString()!);
                 // Only this project's own files. A test feed on this PC may point to this PC.
-                if (!Trusted(installer, feed) || !Trusted(page, feed)) return null;
+                if (!Trusted(installer, page, feed)) return null;
                 string notes = r.TryGetProperty("body", out var b) && b.ValueKind == JsonValueKind.String ? b.GetString()! : "";
                 return new NewVersion(Short(version), notes.Length > MostNotes ? notes[..MostNotes] + "..." : notes, installer, a.GetProperty("size").GetInt64(), digest[7..].ToLowerInvariant(), page);
             }
@@ -66,13 +66,20 @@ public sealed class Updates(LinkMonitor links, Func<RoutingConfig> config, strin
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or UriFormatException) { throw new DownloadException("GitHub sent an answer that could not be read. Try again later.", e); }
     }
 
-    private static bool Trusted(Uri u, Uri feed)
+    /// <summary>
+    /// The feed names the project by its number (/repositories/123/...) or by its name (/repos/owner/name/...).
+    /// GitHub answers a number only for that one project, so the page in the answer tells its present name.
+    /// Either way the page and the installer must both belong to the project.
+    /// </summary>
+    private static bool Trusted(Uri installer, Uri page, Uri feed)
     {
-        if (feed.IsLoopback) return u.IsLoopback;
-        // https://api.github.com/repos/<owner>/<name>/releases/latest -> https://github.com/<owner>/<name>/releases/...
-        var parts = feed.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length >= 3 && u.Scheme == Uri.UriSchemeHttps && u.Host == "github.com" && u.IsDefaultPort
-            && u.AbsolutePath.StartsWith($"/{parts[1]}/{parts[2]}/releases/", StringComparison.OrdinalIgnoreCase);
+        if (feed.IsLoopback) return installer.IsLoopback && page.IsLoopback;
+        string[] from = Parts(feed), shown = Parts(page);
+        string? project = from is ["repos", var owner, var name, ..] ? $"/{owner}/{name}" : from is ["repositories", _, ..] && shown.Length > 2 ? $"/{shown[0]}/{shown[1]}" : null;
+        return project is not null && Ours(page) && Ours(installer);
+
+        static string[] Parts(Uri u) => u.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        bool Ours(Uri u) => u.Scheme == Uri.UriSchemeHttps && u.Host == "github.com" && u.IsDefaultPort && u.AbsolutePath.StartsWith(project + "/releases/", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task<(HttpStatusCode, string)> ReadAsync(CancellationToken ct)

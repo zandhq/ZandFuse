@@ -319,7 +319,13 @@ internal static class Tests
             ("no installer", Release("v1.2.0", good, sha, 5, page, name: "Something.exe")),
             ("a tag without a version", Release("nightly", good, sha, 5, page)),
         ];
-        foreach (var (why, json) in refused) Check(Updates.Parse(json, feed) is null, "accepted " + why);
+        // The released app asks by number, so that a new owner name does not cut off installed copies.
+        var byNumber = new Uri("https://api.github.com/repositories/123/releases/latest");
+        Check(Updates.Parse(Release("v1.2.0", good, sha, 5, page), byNumber) is not null, "a normal release is not read by number");
+        Check(Updates.Parse(Release("v1.2.0", good.Replace("/zand/", "/newname/"), sha, 5, page.Replace("/zand/", "/newname/")), byNumber) is not null, "a renamed owner cuts off updates");
+        Check(Updates.Parse(Release("v1.2.0", good.Replace("/zand/", "/newname/"), sha, 5, page.Replace("/zand/", "/newname/")), feed) is null, "another owner was accepted by name");
+        foreach (var from in new[] { feed, byNumber })
+            foreach (var (why, json) in refused) Check(Updates.Parse(json, from) is null, "accepted " + why);
         foreach (string broken in new[] { "", "<html>", "[]", "{}", "{\"draft\":false}" })
             try { Updates.Parse(broken, feed); Check(false, "accepted: " + broken); } catch (DownloadException) { }
     }
