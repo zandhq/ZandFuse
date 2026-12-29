@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kingstar8405-byte/ZandDM/releases/latest"><img src="https://img.shields.io/github/v/release/kingstar8405-byte/ZandDM?label=version&color=1160E6" alt="Latest version"></a>
-  <a href="https://github.com/kingstar8405-byte/ZandDM/releases"><img src="https://img.shields.io/github/downloads/kingstar8405-byte/ZandDM/total?color=1160E6" alt="Downloads"></a>
+  <a href="https://github.com/zandhq/ZandDM/releases/latest"><img src="https://img.shields.io/github/v/release/zandhq/ZandDM?label=version&color=1160E6" alt="Latest version"></a>
+  <a href="https://github.com/zandhq/ZandDM/releases"><img src="https://img.shields.io/github/downloads/zandhq/ZandDM/total?color=1160E6" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1160E6" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/Windows-11%20x64-1160E6" alt="Windows 11, 64-bit">
 </p>
 
-<p align="center"><b><a href="https://github.com/kingstar8405-byte/ZandDM/releases/latest/download/ZandDM-Setup.exe">Download for Windows 11</a></b> &nbsp;·&nbsp; <a href="README.fa.md">فارسی</a></p>
+<p align="center"><b><a href="https://github.com/zandhq/ZandDM/releases/latest/download/ZandDM-Setup.exe">Download for Windows 11</a></b> &nbsp;·&nbsp; <a href="README.fa.md">فارسی</a></p>
 
 You have a cable, Wi-Fi and a phone with data. Windows uses one and ignores the rest.
 
@@ -47,10 +47,10 @@ Free, open source, fully native (WinUI 3). No account, no ads, no tracking, no s
 
 ## Install
 
-1. Download [ZandDM-Setup.exe](https://github.com/kingstar8405-byte/ZandDM/releases/latest/download/ZandDM-Setup.exe) and run it.
+1. Download [ZandDM-Setup.exe](https://github.com/zandhq/ZandDM/releases/latest/download/ZandDM-Setup.exe) and run it.
 2. Windows asks for permission once, for the small background service that MultiNet needs.
 
-The installer is not code-signed yet, so SmartScreen may say "Windows protected your PC". Choose **More info > Run anyway**, or check the file first: `Get-FileHash ZandDM-Setup.exe` must show the SHA-256 listed on the [release page](https://github.com/kingstar8405-byte/ZandDM/releases/latest).
+The installer is not code-signed yet, so SmartScreen may say "Windows protected your PC". Choose **More info > Run anyway**, or check the file first: `Get-FileHash ZandDM-Setup.exe` must show the SHA-256 listed on the [release page](https://github.com/zandhq/ZandDM/releases/latest).
 
 Remove it like any other app, in Windows Settings > Apps.
 
@@ -91,6 +91,6 @@ To build it yourself, install the [.NET 10 SDK](https://dotnet.microsoft.com/dow
 
 ## Take part
 
-Found a bug, or want a server or feature added? [Open an issue](https://github.com/kingstar8405-byte/ZandDM/issues). If Zand makes your downloads faster, a star helps other people find it.
+Found a bug, or want a server or feature added? [Open an issue](https://github.com/zandhq/ZandDM/issues). If Zand makes your downloads faster, a star helps other people find it.
 
 [MIT license](LICENSE)

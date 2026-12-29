@@ -2,7 +2,7 @@
   <img src="docs/banner.png" alt="Zand Download Manager" width="860">
 </p>
 
-<p align="center"><b><a href="https://github.com/kingstar8405-byte/ZandDM/releases/latest/download/ZandDM-Setup.exe">دانلود برای ویندوز ۱۱</a></b> &nbsp;·&nbsp; <a href="README.md">English</a></p>
+<p align="center"><b><a href="https://github.com/zandhq/ZandDM/releases/latest/download/ZandDM-Setup.exe">دانلود برای ویندوز ۱۱</a></b> &nbsp;·&nbsp; <a href="README.md">English</a></p>
 
 <div dir="rtl">
 
@@ -41,7 +41,7 @@
 
 ## نصب
 
-۱. فایل [ZandDM-Setup.exe](https://github.com/kingstar8405-byte/ZandDM/releases/latest/download/ZandDM-Setup.exe) را دانلود و اجرا کنید.
+۱. فایل [ZandDM-Setup.exe](https://github.com/zandhq/ZandDM/releases/latest/download/ZandDM-Setup.exe) را دانلود و اجرا کنید.
 
 ۲. ویندوز یک بار برای سرویس کوچکی که مالتی‌نت لازم دارد اجازه می‌گیرد.
 
@@ -60,6 +60,6 @@
 - تست سرعت حدود ۲۰ ثانیه با تمام سرعت دانلود می‌کند و روی خط سریع می‌تواند بیش از ۱ گیگابایت مصرف کند. اگر اینترنت گوشی وصل است حواستان باشد.
 - آخرین تست سرعت تعیین می‌کند مالتی‌نت ترافیک را چطور تقسیم کند. پس با سروری تست کنید که بیشتر استفاده می‌کنید.
 
-مشکلی دیدید یا پیشنهادی دارید؟ [اینجا بنویسید](https://github.com/kingstar8405-byte/ZandDM/issues). اگر برنامه به کارتان آمد، با یک ستاره به دیده شدنش کمک کنید.
+مشکلی دیدید یا پیشنهادی دارید؟ [اینجا بنویسید](https://github.com/zandhq/ZandDM/issues). اگر برنامه به کارتان آمد، با یک ستاره به دیده شدنش کمک کنید.
 
 </div>
