@@ -27,8 +27,11 @@ public sealed partial class MainWindow : Window
         string icon = Path.Combine(AppContext.BaseDirectory, "Assets", "ZandDM.ico");
         AppWindow.SetIcon(icon);
         double scale = GetDpiForWindow(Handle) / 96.0;
-        AppWindow.Resize(new((int)(1120 * scale), (int)(800 * scale)));
-        if (AppWindow.Presenter is OverlappedPresenter p) { p.PreferredMinimumWidth = (int)(860 * scale); p.PreferredMinimumHeight = (int)(560 * scale); }
+        // Windows picks the corner without looking at the size, so the lower buttons could end up behind the taskbar.
+        var free = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+        int width = Math.Min((int)(1120 * scale), free.Width), height = Math.Min((int)(800 * scale), free.Height);
+        AppWindow.MoveAndResize(new(free.X + (free.Width - width) / 2, free.Y + (free.Height - height) / 2, width, height));
+        if (AppWindow.Presenter is OverlappedPresenter p) { p.PreferredMinimumWidth = Math.Min((int)(860 * scale), free.Width); p.PreferredMinimumHeight = Math.Min((int)(560 * scale), free.Height); }
         ApplyTheme();
         Nav.SelectedItem = Nav.MenuItems[0];
 
@@ -86,6 +89,7 @@ public sealed partial class MainWindow : Window
 
     private async void Receive(Handover m)
     {
+        if (_exiting) return;
         if (m.Exit) { await ExitAsync(); return; }
         ShowWindow();
         if (m.Url is null && m.Text is null) return;
@@ -221,6 +225,7 @@ public sealed partial class MainWindow : Window
     {
         if (_exiting) return;
         _exiting = true;
+        SingleInstance.StopListening();
         AppWindow.Hide();
         _tray.Dispose();
         await Hub.StopAsync();

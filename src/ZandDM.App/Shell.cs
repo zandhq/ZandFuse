@@ -128,6 +128,28 @@ internal static partial class SingleInstance
         return first;
     }
 
+    /// <summary>
+    /// Gives the request to the copy that is already running and returns true. Returns false when that copy
+    /// was just closing and is gone now: then this one takes its place.
+    /// </summary>
+    public static bool HandOver(Handover message)
+    {
+        var limit = TimeSpan.FromSeconds(message.Exit ? 3 : 15);
+        for (var time = System.Diagnostics.Stopwatch.StartNew(); time.Elapsed < limit;)
+        {
+            if (SendAsync(message, 300).GetAwaiter().GetResult()) return true;
+            if (message.Exit) continue;
+            try { if (_mutex!.WaitOne(200)) return false; }
+            catch (AbandonedMutexException) { return false; } // it ended without letting go; the place is ours
+        }
+        return true;
+    }
+
+    private static readonly CancellationTokenSource Closing = new();
+
+    /// <summary>A closing app takes no more requests, so that the next copy waits for its turn instead.</summary>
+    public static void StopListening() => Closing.Cancel();
+
     public static async Task<bool> SendAsync(Handover message, int timeout = 3000)
     {
         try
@@ -142,12 +164,12 @@ internal static partial class SingleInstance
 
     public static async Task ListenAsync(Action<Handover> received)
     {
-        while (true)
+        while (!Closing.IsCancellationRequested)
         {
             try
             {
                 await using var pipe = new NamedPipeServerStream(PipeName, PipeDirection.In, 4, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                await pipe.WaitForConnectionAsync();
+                await pipe.WaitForConnectionAsync(Closing.Token);
                 using var limited = new MemoryStream();
                 var buffer = new byte[8192];
                 int n;
@@ -159,6 +181,7 @@ internal static partial class SingleInstance
                     received(message with { Headers = headers });
                 }
             }
+            catch (OperationCanceledException) { return; }
             catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { await Task.Delay(200); }
         }
     }

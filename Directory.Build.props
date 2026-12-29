@@ -11,7 +11,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>false</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <Version>1.1.1</Version>
+    <Version>1.1.2</Version>
     <Company>Zand</Company>
     <Product>Zand Download Manager</Product>
     <!-- Where the app looks for new versions. Change the first line in a fork. -->

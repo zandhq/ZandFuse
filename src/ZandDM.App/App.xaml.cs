@@ -42,11 +42,7 @@ public static class Program
         var urls = Links(args);
         bool exit = args.Contains("--exit"), first = SingleInstance.TryBecomeFirst();
         if (exit && first) return 0;
-        if (!first)
-        {
-            SingleInstance.SendAsync((Request(urls) ?? new Handover { Show = true }) with { Exit = exit }).GetAwaiter().GetResult();
-            return 0;
-        }
+        if (!first && SingleInstance.HandOver((Request(urls) ?? new Handover { Show = true }) with { Exit = exit })) return 0;
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Application.Start(start =>
         {
