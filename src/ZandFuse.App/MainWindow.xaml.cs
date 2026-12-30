@@ -59,6 +59,7 @@ public sealed partial class MainWindow : Window
         Activated += (_, e) => { if (e.WindowActivationState != WindowActivationState.Deactivated) _ = CheckClipboardAsync(); };
         _ = SingleInstance.ListenAsync(m => DispatcherQueue.TryEnqueue(() => Receive(m)));
         if (Program.FromCommandLine() is { } request) Root.Loaded += (_, _) => Receive(request);
+        else Root.Loaded += (_, _) => _ = CheckClipboardAsync(); // the first activation comes before there is anything to show a dialog in
     }
 
     private static bool Combining => Hub.Settings.Routing.Default.Kind == TargetKind.Combined;
@@ -188,10 +189,10 @@ public sealed partial class MainWindow : Window
         await Intake.OfferAsync(Root.XamlRoot, found);
     }
 
-    /// <summary>Opt-in: offer a freshly copied file link when the window comes to the front.</summary>
+    /// <summary>Opt-in: offer a freshly copied file link when the window opens or comes to the front.</summary>
     private async Task CheckClipboardAsync()
     {
-        if (!Hub.Settings.WatchClipboard || Root.XamlRoot is null || Intake.IsOpen || OtherDialogOpen()) return;
+        if (!Hub.Settings.WatchClipboard || !AppWindow.IsVisible || Root.XamlRoot is null || Intake.IsOpen || OtherDialogOpen()) return;
         var found = await Intake.ReadClipboardAsync();
         string all = string.Join('\n', found.Links);
         if (all.Length == 0 || all == _lastClip) return;
@@ -208,7 +209,9 @@ public sealed partial class MainWindow : Window
         int active = Hub.Downloads.Items.Count(i => i.IsActive);
         Badge.Value = active;
         Badge.Visibility = active > 0 ? Visibility.Visible : Visibility.Collapsed;
-        double down = Hub.Links.States.Sum(s => s.DownBytesPerSecond), up = Hub.Links.States.Sum(s => s.UpBytesPerSecond);
+        // A VPN's traffic also travels over a real connection.
+        var real = Hub.Links.States.Where(s => s.Link.Kind != ZandFuse.Core.Links.LinkKind.Vpn).ToList();
+        double down = real.Sum(s => s.DownBytesPerSecond), up = real.Sum(s => s.UpBytesPerSecond);
         _tray.SetTip($"ZandFuse\nDown {Format.Bits(down)}  Up {Format.Bits(up)}" + (active > 0 ? $"\n{active} downloading" : ""));
     }
 

@@ -9,9 +9,9 @@ namespace ZandFuse.Service;
 /// Per-app traffic, read from the kernel's own network events (the source Resource Monitor uses).
 /// Only sizes and addresses are seen, never contents.
 /// </summary>
-internal sealed unsafe partial class TrafficWatcher : IDisposable
+internal sealed unsafe partial class TrafficWatcher(string session = "ZandFuse-Traffic") : IDisposable
 {
-    private const string SessionName = "ZandFuse-Traffic";
+    private readonly string _name = session;
     private static readonly Guid KernelNetwork = new("7dd42a49-5329-4832-8dfd-43d979153a88");
 
     [LibraryImport("advapi32.dll", StringMarshalling = StringMarshalling.Utf16)] private static partial uint StartTraceW(out ulong handle, string name, void* properties);
@@ -26,16 +26,13 @@ internal sealed unsafe partial class TrafficWatcher : IDisposable
 
     private sealed class Counter { public long Down, Up; }
 
-    private readonly ConcurrentDictionary<(uint pid, IPAddress local), Counter> _bytes = new();
+    private readonly ConcurrentDictionary<(uint pid, IPAddress local, bool udp), Counter> _bytes = new();
     private readonly ConcurrentDictionary<uint, (string? path, long expires)> _paths = new();
     private ulong _session, _trace;
     private Thread? _thread;
     private GCHandle _self;
     private volatile HashSet<IPAddress> _locals = [];
     private readonly ConcurrentDictionary<uint, IPAddress> _v4 = new();
-    private long _connects;
-
-    public long Connects => Interlocked.Read(ref _connects);
 
     /// <summary>Test hook: (udp, local address) for every datagram or segment sent.</summary>
     internal Action<uint, bool, IPAddress, int>? Sent;
@@ -46,16 +43,16 @@ internal sealed unsafe partial class TrafficWatcher : IDisposable
     {
         byte* properties = stackalloc byte[512];
         Fill(properties);
-        ControlTraceW(0, SessionName, properties, 1); // a session left behind by a crash
+        ControlTraceW(0, _name, properties, 1); // a session left behind by a crash
         Fill(properties);
-        uint r = StartTraceW(out _session, SessionName, properties);
+        uint r = StartTraceW(out _session, _name, properties);
         if (r != 0) throw new System.ComponentModel.Win32Exception((int)r, "Could not start traffic measurement.");
         Guid provider = KernelNetwork;
         r = EnableTraceEx2(_session, &provider, 1, 4, 0x30, 0, 0, null);
         if (r != 0) throw new System.ComponentModel.Win32Exception((int)r, "Could not enable traffic measurement.");
 
         _self = GCHandle.Alloc(this);
-        fixed (char* name = SessionName)
+        fixed (char* name = _name)
         {
             byte* log = stackalloc byte[448];
             new Span<byte>(log, 448).Clear();
@@ -96,9 +93,8 @@ internal sealed unsafe partial class TrafficWatcher : IDisposable
         ushort id = *(ushort*)(record + 40);
         ushort length = *(ushort*)(record + 86);
         byte* d = *(byte**)(record + 96);
-        // 10/11 TCP v4 send/receive, 42/43 UDP v4, +16 for the v6 versions, 12/28 = connect
-        bool v6 = id is 26 or 27 or 28 or 58 or 59;
-        if (id is 12 or 28) { Interlocked.Increment(ref _connects); return; }
+        // 10/11 TCP v4 send/receive, 42/43 UDP v4, +16 for the v6 versions
+        bool v6 = id is 26 or 27 or 58 or 59, udp = id is 42 or 43 or 58 or 59;
         bool sent = id is 10 or 26 or 42 or 58;
         if (!sent && id is not (11 or 27 or 43 or 59)) return;
         int addressSize = v6 ? 16 : 4;
@@ -111,12 +107,12 @@ internal sealed unsafe partial class TrafficWatcher : IDisposable
         var locals = _locals;
         var local = locals.Contains(second) ? second : locals.Contains(first) ? first : null;
         if (local is null) return;
-        if (!_bytes.TryGetValue((pid, local), out var counter))
+        if (!_bytes.TryGetValue((pid, local, udp), out var counter))
         {
             PathOf(pid); // look the program up now; it may be gone by the time the numbers are read
-            counter = _bytes.GetOrAdd((pid, local), static _ => new Counter());
+            counter = _bytes.GetOrAdd((pid, local, udp), static _ => new Counter());
         }
-        if (sent) { Interlocked.Add(ref counter.Up, size); Sent?.Invoke(pid, id is 42 or 58, local, (int)size); }
+        if (sent) { Interlocked.Add(ref counter.Up, size); Sent?.Invoke(pid, udp, local, (int)size); }
         else Interlocked.Add(ref counter.Down, size);
     }
 
@@ -131,18 +127,22 @@ internal sealed unsafe partial class TrafficWatcher : IDisposable
     /// <summary>Traffic since the previous call, per program.</summary>
     public List<AppTraffic> Take(double seconds, Func<IPAddress, string?> linkOf)
     {
-        var apps = new Dictionary<string, (long down, long up, Dictionary<string, long> links)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ((pid, local), counter) in _bytes)
+        var apps = new Dictionary<string, (long down, long up, Dictionary<string, long> links, Dictionary<string, long> tcp)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ((pid, local, udp), counter) in _bytes)
         {
             long down = Interlocked.Exchange(ref counter.Down, 0), up = Interlocked.Exchange(ref counter.Up, 0);
-            if (down + up == 0) { _bytes.TryRemove(new((pid, local), counter)); continue; }
+            if (down + up == 0) { _bytes.TryRemove(new((pid, local, udp), counter)); continue; }
             string path = PathOf(pid) ?? "System";
-            var entry = apps.TryGetValue(path, out var e) ? e : (0, 0, []);
-            string? link = linkOf(local);
-            if (link is not null) entry.links[link] = entry.links.GetValueOrDefault(link) + (long)((down + up) / seconds);
-            apps[path] = (entry.down + down, entry.up + up, entry.links);
+            var entry = apps.TryGetValue(path, out var e) ? e : (0, 0, [], []);
+            if (linkOf(local) is { } link)
+            {
+                long speed = (long)((down + up) / seconds);
+                entry.links[link] = entry.links.GetValueOrDefault(link) + speed;
+                if (!udp) entry.tcp[link] = entry.tcp.GetValueOrDefault(link) + speed;
+            }
+            apps[path] = (entry.down + down, entry.up + up, entry.links, entry.tcp);
         }
-        return [.. apps.Select(a => new AppTraffic { Path = a.Key, DownPerSecond = (long)(a.Value.down / seconds), UpPerSecond = (long)(a.Value.up / seconds), PerLink = a.Value.links })
+        return [.. apps.Select(a => new AppTraffic { Path = a.Key, DownPerSecond = (long)(a.Value.down / seconds), UpPerSecond = (long)(a.Value.up / seconds), PerLink = a.Value.links, Tcp = a.Value.tcp })
             .OrderByDescending(a => a.DownPerSecond + a.UpPerSecond).Take(200)];
     }
 

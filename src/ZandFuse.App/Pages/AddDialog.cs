@@ -50,6 +50,14 @@ internal static class AddDialog
 
         ProbeResult? probe = null;
         string probed = "";
+        bool validLink = false;
+        void Allow()
+        {
+            bool sumOk = string.IsNullOrWhiteSpace(sum.Text) || DownloadManager.FindSha256(sum.Text) is not null;
+            sum.Description = sumOk ? null : DownloadManager.BadSha256;
+            dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = validLink && sumOk;
+        }
+        sum.TextChanged += (_, _) => Allow();
         CancellationTokenSource? looking = null;
         async void Look()
         {
@@ -58,7 +66,8 @@ internal static class AddDialog
             string text = url.Text.Trim();
             (probe, probed) = (null, text);
             bool valid = Uri.TryCreate(text, UriKind.Absolute, out var u) && u.Scheme is "http" or "https";
-            dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = valid;
+            validLink = valid;
+            Allow();
             Busy(false);
             info.Text = text.Length == 0 || valid ? "" : "Links start with http:// or https://";
             if (!valid) return;

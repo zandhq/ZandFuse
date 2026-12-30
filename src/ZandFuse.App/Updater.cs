@@ -32,7 +32,7 @@ public static partial class Updater
     public static void Start(DispatcherQueue ui)
     {
         if (Updates.DefaultFeed is not { } feed) return;
-        _source = new Updates(Hub.Links, () => Hub.Settings.Routing, Folder, feed);
+        _source = new Updates(Hub.Links, () => Hub.Settings.Routing, Folder, feed, Hub.Used);
         _ = Task.Run(_source.CleanUp);
         _timer = ui.CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(10); // let the connections come up first

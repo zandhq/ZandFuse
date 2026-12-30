@@ -33,6 +33,9 @@ public sealed record Link
 
     public string Title => HideNetworkNames || string.IsNullOrWhiteSpace(NetworkName) || NetworkName == Name ? Name : $"{NetworkName} ({Name})";
 
+    /// <summary>A title that was written down earlier, without the network's name if names are hidden now.</summary>
+    public static string Shown(string title) => HideNetworkNames && title.EndsWith(')') && title.LastIndexOf(" (", StringComparison.Ordinal) is > 0 and var at ? title[(at + 2)..^1] : title;
+
     /// <summary>Changes whenever sockets bound to the old addresses can no longer be trusted.</summary>
     public string BindingKey => $"{Id}|{IfIndex}|{IPv4}|{IPv6}";
 }

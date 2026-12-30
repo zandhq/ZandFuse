@@ -8,9 +8,9 @@ namespace ZandFuse.Service;
 
 /// <summary>
 /// Turns the user's choices into kernel routing rules and keeps them right as links come and go.
-/// The kernel picks a route once, when a connection opens. So "combined" simply points the rule at
-/// a different link every few milliseconds: each new connection lands on the next link, while
-/// connections that are already open stay exactly where they are.
+/// The kernel picks a route once, when a connection opens, and open connections stay exactly where they are.
+/// Windows numbers new connections one after another, and "combined" gives each link its share of these numbers
+/// (see <see cref="PortShare"/>). So even connections that an app opens in the same instant spread over the links.
 /// UDP has no connections, and calls or games would stutter if they hopped between links, so there
 /// each destination network is given one link and keeps it.
 /// </summary>
@@ -20,15 +20,18 @@ internal sealed class Steering : IDisposable
     // Then come Windows' own specific routes (home network, office VPN), then apps, then everything else.
     private const ulong WeightBound = 1UL << 40, WeightSpecific = 1UL << 36, WeightPrivate = 1UL << 34, WeightApp = 1UL << 30, WeightDefault = 1UL << 10;
 
+    /// <summary>Puts the self-test's rules above those of an installed service.</summary>
+    internal const ulong Lift = 1UL << 32;
+
     private readonly object _gate = new();
     private readonly LinkMonitor _links;
     private readonly TrafficWatcher _traffic;
     private readonly UsageLedger _usage;
-    private readonly WeightedPicker _picker = new();
     private readonly CancellationTokenSource _stop = new();
-    private readonly List<(Guid key, bool block)> _fixed = [];
-    private readonly List<Guid> _rotating = [];
+    private List<(Guid key, bool block)> _fixed = [];
     private readonly Dictionary<string, HashSet<string>> _seenPaths = [];
+    /// <summary>For the self-test: only these programs exist, so nothing else on the PC is steered.</summary>
+    private readonly IReadOnlyList<Condition.App>? _only;
     private WfpEngine? _wfp;
     private bool _routePoliciesWereOff;
     private RoutingConfig _config;
@@ -36,20 +39,29 @@ internal sealed class Steering : IDisposable
     private List<LinkState> _pool = [];
     private List<Condition.App> _combinedApps = [];
     private bool _combineDefault;
-    private string? _current;
     private volatile bool _dirty = true;
+
+    // How new connections are shared at the moment.
+    private const int CalmMs = 15_000;
+    private readonly Dictionary<string, double> _smooth = [];
+    private (int first, int count) _ports = (49152, 16384), _ports6 = (49152, 16384);
+    private List<Guid> _spread = [];
+    private string _spreadFor = "";
+    private int[] _slots = [];
+    private long _spreadNext;
 
     public string? Error { get; private set; }
 
-    public Steering(RoutingConfig config, LinkMonitor links, TrafficWatcher traffic, UsageLedger usage)
+    public Steering(RoutingConfig config, LinkMonitor links, TrafficWatcher traffic, UsageLedger usage, IReadOnlyList<Condition.App>? only = null)
     {
-        (_config, _links, _traffic, _usage) = (config, links, traffic, usage);
+        (_config, _links, _traffic, _usage, _only) = (config, links, traffic, usage, only);
         _links.Changed += () => _dirty = true;
     }
 
     public void Start()
     {
         EnableRoutePolicies();
+        (_ports, _ports6) = (PortsFor("ipv4"), PortsFor("ipv6"));
         _wfp = new WfpEngine();
         ScanProcesses();
         Reconcile();
@@ -76,7 +88,7 @@ internal sealed class Steering : IDisposable
 
     private void Loop()
     {
-        long lastConnects = 0, busyUntil = 0, nextScan = 0, nextCheck = 0;
+        long nextScan = 0, nextCheck = 0;
         while (!_stop.IsCancellationRequested)
         {
             long now = Environment.TickCount64;
@@ -84,20 +96,17 @@ internal sealed class Steering : IDisposable
             {
                 if (now >= nextScan) { nextScan = now + 2000; if (ScanProcesses()) _dirty = true; }
                 if (_dirty || now >= nextCheck) { nextCheck = now + 5000; _dirty = false; Reconcile(); }
-                Rotate();
+                Spread();
                 Error = null;
             }
             catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
             {
                 if (Error != e.Message) Log.Write("steering: " + e.Message);
                 Error = e.Message;
-                lock (_gate) _applied = "";
+                lock (_gate) _applied = _spreadFor = "?";
                 _stop.Token.WaitHandle.WaitOne(1000);
             }
-            // Flip quickly while apps are opening connections, idle along otherwise.
-            long connects = _traffic.Connects;
-            if (connects != lastConnects) { lastConnects = connects; busyUntil = now + 5000; }
-            _stop.Token.WaitHandle.WaitOne(now < busyUntil ? 25 : 150);
+            _stop.Token.WaitHandle.WaitOne(250);
         }
     }
 
@@ -206,61 +215,104 @@ internal sealed class Steering : IDisposable
             }
             string signature = string.Join('\n', routes.Select(r => $"{r.luid}|{r.v6}|{r.weight}|{string.Join(',', r.conditions)}"))
                 + "#" + string.Join('\n', blocks.Select(b => string.Join(',', b)))
-                + "#" + string.Join('\n', v6Blocks.Select(b => string.Join(',', b)))
-                + "#" + string.Join(',', combined) + combineDefault + "#" + string.Join(',', pool.Select(p => p.Link.BindingKey));
-            if (signature == _applied) { _pool = pool; return; }
-
-            _wfp.Transaction(() =>
+                + "#" + string.Join('\n', v6Blocks.Select(b => string.Join(',', b)));
+            if (signature != _applied)
             {
-                foreach (var (key, block) in _fixed) { if (block) _wfp.RemoveBlock(key); else _wfp.RemoveRoute(key); }
-                foreach (var key in _rotating) _wfp.RemoveRoute(key);
-                _fixed.Clear();
-                _rotating.Clear();
-                foreach (var r in routes) TryAdd(() => _fixed.Add((_wfp.AddRoute(r.luid, r.v6, r.weight, r.conditions), false)));
-                foreach (var b in blocks) { TryAdd(() => _fixed.Add((_wfp.AddBlock(false, b), true))); TryAdd(() => _fixed.Add((_wfp.AddBlock(true, b), true))); }
-                foreach (var b in v6Blocks) TryAdd(() => _fixed.Add((_wfp.AddBlock(true, b), true)));
-            });
-            (_pool, _combinedApps, _combineDefault, _current, _applied) = (pool, combined, combineDefault, null, signature);
-            Log.Write($"rules applied: {routes.Count} routes, {blocks.Count} blocked, combined apps {combined.Count}, combine all {combineDefault}, links [{string.Join(", ", pool.Select(p => p.Link.Name))}]");
+                // Swapped in only after Windows took them: if it does not, the old rules are still there and still known.
+                var added = new List<(Guid, bool)>();
+                _wfp.Transaction(() =>
+                {
+                    foreach (var (key, block) in _fixed) { if (block) _wfp.RemoveBlock(key); else _wfp.RemoveRoute(key); }
+                    foreach (var r in routes) TryAdd(() => added.AddRange(AddRoute(r.luid, r.v6, r.weight, r.conditions).Select(k => (k, false))));
+                    foreach (var b in blocks) { TryAdd(() => added.Add((_wfp.AddBlock(false, b), true))); TryAdd(() => added.Add((_wfp.AddBlock(true, b), true))); }
+                    foreach (var b in v6Blocks) TryAdd(() => added.Add((_wfp.AddBlock(true, b), true)));
+                });
+                (_fixed, _applied) = (added, signature);
+                Log.Write($"rules applied: {routes.Count} routes, {blocks.Count} blocked, combined apps {combined.Count}, combine all {combineDefault}, links [{string.Join(", ", pool.Select(p => p.Link.Name))}]");
+            }
+            (_pool, _combinedApps, _combineDefault) = (pool, combined, combineDefault);
+            Spread();
         }
-        Rotate();
+    }
+
+    private List<Guid> AddRoute(ulong luid, bool v6, ulong weight, List<Condition> conditions)
+    {
+        if (_only is null || weight >= WeightPrivate) return [_wfp!.AddRoute(luid, v6, weight, conditions)];
+        if (conditions.Any(c => c is Condition.App)) return [_wfp!.AddRoute(luid, v6, weight + Lift, conditions)];
+        return [.. _only.Select(app => _wfp!.AddRoute(luid, v6, weight + Lift, [.. conditions, app]))];
     }
 
     // A program that was uninstalled must not take the other rules down with it.
     private static void TryAdd(Action add) { try { add(); } catch (FileNotFoundException) { } }
 
-    /// <summary>Points the combined rules at the next link.</summary>
-    private void Rotate()
+    /// <summary>Gives every link its share of new connections, and a new share when what the links can carry has changed.</summary>
+    private void Spread()
     {
         lock (_gate)
         {
-            if (_wfp is null || _pool.Count == 0 || (!_combineDefault && _combinedApps.Count == 0)) return;
-            var next = _pool.Count == 1 ? _pool[0] : _picker.Pick(_pool, s => s.Link.Id, s => LinkPool.Weight(s, _config));
-            if (next.Link.Id == _current) return;
-            var old = _rotating.ToArray();
+            if (_wfp is null) return;
+            bool wanted = _pool.Count > 0 && (_combineDefault || _combinedApps.Count > 0);
+            var weights = LinkPool.Weights(_pool, _config);
+            // A moment's rush should not count for much.
+            for (int i = 0; i < weights.Count; i++) weights[i] = _smooth[_pool[i].Link.Id] = _smooth.TryGetValue(_pool[i].Link.Id, out double old) ? old + (weights[i] - old) * 0.05 : weights[i];
+            string who = wanted ? string.Join(',', _pool.Select(p => p.Link.BindingKey)) + "#" + string.Join(',', _combinedApps) + _combineDefault + string.Join(',', _pool.Select(p => _config.Preference(p.Link.Id).MeasuredDown)) : "";
+            long now = Environment.TickCount64;
+            if (who == _spreadFor && (!wanted || now < _spreadNext || !PortShare.WorthChanging(_slots, weights))) return;
+            _spreadNext = now + CalmMs;
+            int[] slots = wanted ? PortShare.Slots(weights) : [];
+
+            // IPv6 only takes part when every link has it; otherwise half the traffic would pile onto one link.
+            bool v6 = wanted && _pool.All(p => p.Link.IPv6 is not null);
+            List<Condition.App?> owners = _combineDefault ? [null] : [.. _combinedApps];
             var added = new List<Guid>();
+            var clock = Stopwatch.StartNew();
             _wfp.Transaction(() =>
             {
-                foreach (var key in old) _wfp.RemoveRoute(key);
-                // IPv6 only takes part when every link has it; otherwise half the traffic would pile onto one link.
-                bool v6 = _pool.All(p => p.Link.IPv6 is not null);
-                foreach (var app in _combinedApps) TryAdd(() =>
-                {
-                    added.Add(_wfp.AddRoute(next.Link.Luid, false, WeightApp, [app, new Condition.Unicast(), Condition.Protocol.Tcp]));
-                    if (v6) added.Add(_wfp.AddRoute(next.Link.Luid, true, WeightApp, [app, new Condition.PublicInternet(), Condition.Protocol.Tcp]));
-                });
-                if (_combineDefault)
-                {
-                    added.Add(_wfp.AddRoute(next.Link.Luid, false, WeightDefault, [new Condition.Unicast(), Condition.Protocol.Tcp]));
-                    if (v6) added.Add(_wfp.AddRoute(next.Link.Luid, true, WeightDefault, [new Condition.PublicInternet(), Condition.Protocol.Tcp]));
-                }
+                foreach (var key in _spread) _wfp.RemoveRoute(key);
+                if (wanted) foreach (var app in owners) TryAdd(() => { Share(app, false); if (v6) Share(app, true); });
             });
-            _rotating.Clear();
-            _rotating.AddRange(added);
-            _current = next.Link.Id;
+            (_spread, _spreadFor, _slots) = (added, who, slots);
+            if (wanted) Log.Write($"sharing: {string.Join(", ", _pool.Select((p, i) => $"{p.Link.Name} {slots.Count(s => s == i)}/{slots.Length}"))}, {added.Count} rules in {clock.ElapsedMilliseconds} ms");
+
+            void Share(Condition.App? app, bool six)
+            {
+                ulong weight = app is null ? WeightDefault : WeightApp;
+                List<Condition> all = [six ? new Condition.PublicInternet() : new Condition.Unicast(), Condition.Protocol.Tcp];
+                if (app is not null) all.Add(app);
+                added.AddRange(AddRoute(_pool[PortShare.Main(slots)].Link.Luid, six, weight, all));
+                var (first, count) = six ? _ports6 : _ports;
+                foreach (var (line, from, to) in PortShare.Ranges(slots, first, count, owners.Count * (v6 ? 2 : 1) * (_only?.Count ?? 1)))
+                    added.AddRange(AddRoute(_pool[line].Link.Luid, six, weight * 2, [.. all, new Condition.LocalPorts(from, to)]));
+            }
         }
     }
 
+    /// <summary>The choices in force right now and the links that share the work.</summary>
+    public (RoutingConfig config, List<string> pool) Now
+    {
+        get { lock (_gate) return (_links.VpnIsPrimary || !_config.Enabled ? _config with { Default = RouteTarget.Windows } : _config, [.. _pool.Select(p => p.Link.Id)]); }
+    }
+
+    /// <summary>Closes the open connections of a program that do not follow its present choice, so that it opens new ones. Returns how many.</summary>
+    public int Reconnect(string path)
+    {
+        string key = AppIdentity.Key(path);
+        var (config, pool) = Now;
+        var target = config.Apps.LastOrDefault(a => AppIdentity.Key(a.Path) == key)?.Target ?? config.Default;
+        if (target.Kind is not (TargetKind.Combined or TargetKind.Link)) return 0;
+        var states = _links.States;
+        // With all connections together any of them is right, and the point is to deal them out again.
+        var keep = target.Kind == TargetKind.Link ? states.FirstOrDefault(s => s.Link.Id == target.LinkId)?.Link.IPv4 : null;
+        var ours = states.Select(s => s.Link.IPv4).ToHashSet();
+        return Connections.Open().Count(c => ours.Contains(c.Local) && !c.Local.Equals(keep) && _traffic.PathOf(c.Pid) is { } program && AppIdentity.Key(program) == key && Connections.Close(c));
+    }
+
+    /// <summary>The numbers Windows gives to outgoing connections.</summary>
+    private static (int first, int count) PortsFor(string family)
+    {
+        var found = Regex.Matches(Netsh($"int {family} show dynamicport tcp"), @":\s*(\d+)");
+        return found.Count >= 2 && int.TryParse(found[0].Groups[1].Value, out int first) && int.TryParse(found[1].Groups[1].Value, out int count) && first is > 1023 and < 65536 && count >= 255 && first + count <= 65536 ? (first, count) : (49152, 16384);
+    }
     private List<Condition.App> PathsOf(string key, IEnumerable<string> configured)
     {
         var paths = new HashSet<string>(configured.Where(File.Exists), StringComparer.OrdinalIgnoreCase);

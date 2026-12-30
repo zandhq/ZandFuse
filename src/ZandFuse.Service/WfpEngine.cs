@@ -26,6 +26,8 @@ internal abstract record Condition
     public sealed record RemoteNetwork(IPAddress Network, int Prefix) : Condition;
     /// <summary>Leaves multicast and broadcast (device discovery, casting) alone.</summary>
     public sealed record Unicast : Condition;
+    /// <summary>The number Windows gave our side of the connection. Both ends included.</summary>
+    public sealed record LocalPorts(ushort From, ushort To) : Condition;
     public sealed record Protocol(byte Number) : Condition
     {
         public static readonly Protocol Tcp = new(6), Udp = new(17);
@@ -54,6 +56,7 @@ internal sealed unsafe partial class WfpEngine : IDisposable
     private static readonly Guid LocalAddr = new("d9ee00de-c1ef-4617-bfe3-ffd8f5a08957");
     private static readonly Guid RemoteAddr = new("b235ae9a-1d64-49b8-a44c-5ff3d9095045");
     private static readonly Guid IpProtocol = new("3971ef2b-623e-4f9a-8cb1-6e79b806b9a7");
+    private static readonly Guid LocalPort = new("0c1ba1af-5765-453f-af22-a8f791ac775b");
     private static readonly Guid DestinationType = new("1ec1b7c9-4eea-4f5e-b9ef-76beaaaf17ee");
     private static readonly Guid LayerConnectV4 = new("c38d57d1-05a7-4c33-904f-7fbceee60e82");
     private static readonly Guid LayerConnectV6 = new("4a72393b-319f-44bc-84c3-ba54dcb3b6b4");
@@ -66,6 +69,8 @@ internal sealed unsafe partial class WfpEngine : IDisposable
     ];
 
     private nint _engine;
+    /// <summary>Names of programs as the kernel knows them. Kept for one transaction, which may use each of them thousands of times.</summary>
+    private readonly Dictionary<string, nint> _apps = new(StringComparer.OrdinalIgnoreCase);
 
     public WfpEngine()
     {
@@ -82,9 +87,21 @@ internal sealed unsafe partial class WfpEngine : IDisposable
         Check(FwpmTransactionBegin0(_engine, 0), "begin");
         try { body(); Check(FwpmTransactionCommit0(_engine), "commit"); }
         catch { FwpmTransactionAbort0(_engine); throw; }
+        finally
+        {
+            foreach (nint blob in _apps.Values) { nint p = blob; if (p != 0) FwpmFreeMemory0(ref p); }
+            _apps.Clear();
+        }
     }
 
-    /// <summary>Sends matching new connections out through the interface with this LUID.</summary>
+    /// <summary>0 when the program does not exist or cannot be read.</summary>
+    private nint NameOf(string path)
+    {
+        if (!_apps.TryGetValue(path, out nint blob)) _apps[path] = blob = FwpmGetAppIdFromFileName0(path, out nint found) == 0 ? found : 0;
+        return blob;
+    }
+
+    /// <summary>Sends matching new connections out through the interface with this LUID. Only inside a transaction.</summary>
     public Guid AddRoute(ulong luid, bool v6, ulong weight, IReadOnlyList<Condition> conditions)
     {
         using var arena = new NativeArena();
@@ -103,50 +120,36 @@ internal sealed unsafe partial class WfpEngine : IDisposable
         *(char**)(context + 16) = arena.Text("Zand MultiNet route");
         *(uint*)(context + 64) = 13;          // FWPM_NETWORK_CONNECTION_POLICY_CONTEXT
         *(byte**)(context + 72) = settings;
-        var blobs = new List<nint>();
-        try
-        {
-            byte* list = Build(arena, blobs, conditions, v6, out uint count);
-            Check(FwpmConnectionPolicyAdd0(_engine, context, v6 ? 1 : 0, weight, count, list, 0), "add a route rule");
-            return key;
-        }
-        finally { FreeBlobs(blobs); }
+        byte* list = Build(arena, conditions, v6, out uint count);
+        Check(FwpmConnectionPolicyAdd0(_engine, context, v6 ? 1 : 0, weight, count, list, 0), "add a route rule");
+        return key;
     }
 
     public void RemoveRoute(Guid key) => FwpmConnectionPolicyDeleteByKey0(_engine, &key);
 
-    /// <summary>Refuses matching new connections.</summary>
+    /// <summary>Refuses matching connections. Only inside a transaction.</summary>
     public Guid AddBlock(bool v6, IReadOnlyList<Condition> conditions)
     {
         using var arena = new NativeArena();
         var key = Guid.NewGuid();
-        var blobs = new List<nint>();
-        try
-        {
-            byte* list = Build(arena, blobs, conditions, v6, out uint count);
-            byte* filter = arena.Alloc(200);
-            *(Guid*)filter = key;
-            *(char**)(filter + 16) = arena.Text("Zand MultiNet block");
-            *(Guid*)(filter + 64) = v6 ? LayerConnectV6 : LayerConnectV4;
-            *(uint*)(filter + 112) = count;
-            *(byte**)(filter + 120) = list;
-            *(uint*)(filter + 128) = 0x1001;  // FWP_ACTION_BLOCK
-            ulong id;
-            Check(FwpmFilterAdd0(_engine, filter, 0, &id), "add a block rule");
-            return key;
-        }
-        finally { FreeBlobs(blobs); }
+        byte* list = Build(arena, conditions, v6, out uint count);
+        byte* filter = arena.Alloc(200);
+        *(Guid*)filter = key;
+        *(char**)(filter + 16) = arena.Text("Zand MultiNet block");
+        *(Guid*)(filter + 64) = v6 ? LayerConnectV6 : LayerConnectV4;
+        *(uint*)(filter + 112) = count;
+        *(byte**)(filter + 120) = list;
+        *(uint*)(filter + 128) = 0x1001;      // FWP_ACTION_BLOCK
+        ulong id;
+        Check(FwpmFilterAdd0(_engine, filter, 0, &id), "add a block rule");
+        return key;
     }
 
     public void RemoveBlock(Guid key) => FwpmFilterDeleteByKey0(_engine, &key);
 
-    private static void FreeBlobs(List<nint> blobs)
+    private byte* Build(NativeArena arena, IReadOnlyList<Condition> conditions, bool v6, out uint count)
     {
-        foreach (nint b in blobs) { nint p = b; FwpmFreeMemory0(ref p); }
-    }
-
-    private static byte* Build(NativeArena arena, List<nint> blobs, IReadOnlyList<Condition> conditions, bool v6, out uint count)
-    {
+        bool named = false;
         var raw = new List<(Guid field, int match, uint type, ulong value)>();
         foreach (var c in conditions)
         {
@@ -154,9 +157,15 @@ internal sealed unsafe partial class WfpEngine : IDisposable
             {
                 case Condition.App app:
                     // Uninstalled or unreadable: skip it. The caller makes sure at least one app remains.
-                    if (FwpmGetAppIdFromFileName0(app.Path, out nint blob) != 0) continue;
-                    blobs.Add(blob);
+                    if (NameOf(app.Path) is not (not 0 and var blob)) continue;
+                    named = true;
                     raw.Add((AppId, 0, 12, (ulong)blob));
+                    break;
+                case Condition.LocalPorts ports when ports.From == ports.To:
+                    raw.Add((LocalPort, 0, 2, ports.From));
+                    break;
+                case Condition.LocalPorts ports:
+                    raw.Add((LocalPort, 5, 0x102, Range(arena, 2, ports.From, ports.To)));
                     break;
                 case Condition.LocalAddress local when local.Address.AddressFamily == AddressFamily.InterNetwork:
                     raw.Add((LocalAddr, 0, 3, HostOrder(local.Address)));
@@ -195,7 +204,7 @@ internal sealed unsafe partial class WfpEngine : IDisposable
                     break;
             }
         }
-        if (conditions.Any(c => c is Condition.App) && blobs.Count == 0) throw new FileNotFoundException("None of the rule's programs exist any more.");
+        if (conditions.Any(c => c is Condition.App) && !named) throw new FileNotFoundException("None of the rule's programs exist any more.");
         byte* list = arena.Alloc(Math.Max(1, raw.Count) * 40);
         for (int i = 0; i < raw.Count; i++)
         {

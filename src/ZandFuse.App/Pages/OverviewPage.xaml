@@ -9,7 +9,9 @@
             <InfoBar x:Name="ServiceBar" Visibility="{x:Bind ServiceBar.IsOpen, Mode=OneWay}" IsClosable="False" Severity="Informational">
                 <InfoBar.ActionButton><Button x:Name="ServiceButton" Click="OnSetUpService" /></InfoBar.ActionButton>
             </InfoBar>
-            <InfoBar x:Name="Notice" Visibility="{x:Bind Notice.IsOpen, Mode=OneWay}" IsClosable="False" Severity="Warning" />
+            <InfoBar x:Name="Notice" Visibility="{x:Bind Notice.IsOpen, Mode=OneWay}" IsClosable="False" Severity="Warning" CloseButtonClick="OnNoticeClosed">
+                <InfoBar.ActionButton><Button x:Name="NoticeButton" Content="Reconnect" Click="OnReconnect" Visibility="Collapsed" /></InfoBar.ActionButton>
+            </InfoBar>
 
             <Border Style="{StaticResource Card}" Padding="20">
                 <Grid RowSpacing="16">

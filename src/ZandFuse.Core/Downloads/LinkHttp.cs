@@ -9,7 +9,7 @@ namespace ZandFuse.Core.Downloads;
 /// <summary>HTTP over a chosen link: one client per link, every socket pinned to that adapter.</summary>
 public sealed class LinkHttp : IDisposable
 {
-    public const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZandFuse/1.2";
+    public const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZandFuse/1.3";
 
     private readonly ConcurrentDictionary<string, HttpClient> _clients = new();
 
@@ -22,6 +22,7 @@ public sealed class LinkHttp : IDisposable
             AllowAutoRedirect = false,             // followed by hand so cookies never reach another site
             AutomaticDecompression = DecompressionMethods.None,
             MaxConnectionsPerServer = int.MaxValue,
+            MaxResponseDrainSize = 64 << 10,       // the default downloads up to 1 MB for nothing after every request that is cut short
             PooledConnectionIdleTimeout = TimeSpan.FromSeconds(20),
             ConnectTimeout = TimeSpan.FromSeconds(20),
             ConnectCallback = async (context, ct) =>

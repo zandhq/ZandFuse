@@ -53,6 +53,13 @@ public static class Hub
     public static DownloadManager Downloads { get; private set; } = null!;
     public static RoutingStatus? Status { get; private set; }
     public static ServiceState Service { get; private set; }
+    /// <summary>The links that share the work: switched on, online and below their data limit.</summary>
+    public static List<LinkState> Usable => LinkPool.Usable(Links.States, Settings.Routing, Used);
+
+    // The service counts. While it cannot be asked, its last word stands.
+    private static volatile Dictionary<string, long> _used = [];
+    /// <summary>Bytes this month.</summary>
+    public static long Used(string linkId) => _used.GetValueOrDefault(linkId);
 
     /// <summary>Once a second on the UI thread, with fresh numbers.</summary>
     public static event Action? Beat;
@@ -68,7 +75,7 @@ public static class Hub
         Link.HideNetworkNames = Settings.HideNames;
         Links = new LinkMonitor();
         Links.Changed += () => _ui.TryEnqueue(() => { RememberLinks(); Changed?.Invoke(); });
-        Downloads = new DownloadManager(Links, () => Settings.Routing, Settings.Downloads, Path.Combine(Folder, "downloads.json"));
+        Downloads = new DownloadManager(Links, () => Settings.Routing, Settings.Downloads, Path.Combine(Folder, "downloads.json"), Used);
         RememberLinks();
         _timer = _ui.CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(1);
@@ -89,13 +96,24 @@ public static class Hub
 
     private static async Task AskServiceAsync()
     {
-        var before = (Service, Status?.Active, Status?.PausedForVpn, Status?.Error, Status is null ? "" : string.Join(',', Status.Combining));
+        var before = Look();
         // The app holds the person's choices; hand them over whenever we (re)connect.
         var reply = await Client.SendAsync(_pushed || Separate ? new PipeRequest() : new PipeRequest { Op = "configure", Config = Settings.Routing });
-        if (reply?.Status is { } status) { (_pushed, Status, Service) = (true, status, ServiceState.Running); }
+        if (reply?.Status is { } status) { (_pushed, Status, Service, _used) = (true, status, ServiceState.Running, status.MonthlyUse); }
         else { _pushed = false; Status = null; Service = QueryService(); }
-        var after = (Service, Status?.Active, Status?.PausedForVpn, Status?.Error, Status is null ? "" : string.Join(',', Status.Combining));
-        if (before != after) Changed?.Invoke();
+        if (before != Look()) Changed?.Invoke();
+
+        // What the pages show besides the running numbers.
+        static (ServiceState, bool?, bool?, string?, string, string) Look() => (Service, Status?.Active, Status?.PausedForVpn, Status?.Error, Status is null ? "" : string.Join(',', Status.Combining), string.Join('|', Status?.Stuck ?? []) + string.Join(',', Usable.Select(s => s.Link.Id)));
+    }
+
+    /// <summary>Closes the open connections of a program that do not follow its present choice; it then opens new ones. Returns how many.</summary>
+    public static async Task<int> ReconnectAsync(string path)
+    {
+        if (Separate) return 0;
+        var reply = await Client.SendAsync(new PipeRequest { Op = "reconnect", App = path });
+        if (reply?.Status is { } status) { Status = status; Changed?.Invoke(); }
+        return reply?.Closed ?? 0;
     }
 
     private static ServiceState QueryService()
@@ -181,7 +199,7 @@ public static class Hub
 
     // ------------------------------------------------------------ links
 
-    public static string LinkName(string id) => Links.Find(id)?.Link.Title ?? Settings.LinkNames.GetValueOrDefault(id, "Unknown connection");
+    public static string LinkName(string id) => Links.Find(id)?.Link.Title ?? Link.Shown(Settings.LinkNames.GetValueOrDefault(id, "Unknown connection"));
 
     public static string Glyph(LinkKind kind) => kind switch
     {
@@ -238,11 +256,20 @@ public static class Hub
 
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
+    // Task Manager and Windows Settings keep their own switch for each entry. An odd first byte means "off".
+    private const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
     public static bool StartsWithWindows
     {
-        get { using var k = Registry.CurrentUser.OpenSubKey(RunKey); return k?.GetValue("ZandFuse") is string; }
+        get
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(RunKey);
+            using var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey);
+            return k?.GetValue("ZandFuse") is string && !(approved?.GetValue("ZandFuse") is byte[] { Length: > 0 } state && (state[0] & 1) == 1);
+        }
         set
         {
+            using (var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey, true)) approved?.DeleteValue("ZandFuse", false);
             using var k = Registry.CurrentUser.CreateSubKey(RunKey);
             if (value) k.SetValue("ZandFuse", $"\"{Environment.ProcessPath}\" --background"); else k.DeleteValue("ZandFuse", false);
         }

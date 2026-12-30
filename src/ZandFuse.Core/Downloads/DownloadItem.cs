@@ -77,7 +77,7 @@ public sealed record DownloadSettings
 
     [JsonIgnore] public static string DefaultFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
 
-    public bool ScheduleOpen(TimeSpan now) => !UseSchedule || (ScheduleFrom <= ScheduleTo ? now >= ScheduleFrom && now < ScheduleTo : now >= ScheduleFrom || now < ScheduleTo);
+    public bool ScheduleOpen(TimeSpan now) => !UseSchedule || ScheduleFrom == ScheduleTo || (ScheduleFrom < ScheduleTo ? now >= ScheduleFrom && now < ScheduleTo : now >= ScheduleFrom || now < ScheduleTo);
 }
 
 public static partial class FileNames

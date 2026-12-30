@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace ZandFuse.Core.Downloads;
 
 /// <summary>
@@ -143,33 +145,43 @@ public sealed class SegmentMap
     }
 }
 
-/// <summary>Spaces out bytes to hold a speed limit. 0 = no limit.</summary>
+/// <summary>Spaces out bytes to hold a speed limit. 0 = no limit. A change applies at once, also to those already waiting.</summary>
 public sealed class RateLimiter
 {
     private readonly object _gate = new();
-    private double _next;
+    private long _limit, _clock = Stopwatch.GetTimestamp();
+    /// <summary>Bytes asked for so far, and how many of them may already pass.</summary>
+    private double _asked, _released;
 
-    public long BytesPerSecond { get; set; }
+    public long BytesPerSecond
+    {
+        get => Volatile.Read(ref _limit);
+        set { lock (_gate) if (value != _limit) { Advance(); _limit = Math.Max(0, value); } }
+    }
 
     public async ValueTask TakeAsync(int bytes, CancellationToken ct)
     {
-        long limit = BytesPerSecond;
-        if (limit <= 0) return;
-        double wait;
-        lock (_gate)
+        if (BytesPerSecond <= 0) return;
+        double mine;
+        lock (_gate) { Advance(); mine = _asked += bytes; }
+        while (true)
         {
-            double now = Environment.TickCount64 / 1000.0;
-            _next = Math.Max(_next, now) + (double)bytes / limit;
-            wait = _next - now - 0.05;
-        }
-        // Re-check in slices so lifting the limit takes effect right away.
-        while (wait > 0 && BytesPerSecond > 0)
-        {
-            double slice = Math.Min(wait, 0.5);
-            await Task.Delay(TimeSpan.FromSeconds(slice), ct).ConfigureAwait(false);
-            wait -= slice;
+            double wait;
+            lock (_gate)
+            {
+                Advance();
+                wait = _limit <= 0 ? 0 : (mine - _released) / _limit - 0.05;
+            }
+            if (wait <= 0) return;
+            await Task.Delay(TimeSpan.FromSeconds(Math.Min(wait, 0.25)), ct).ConfigureAwait(false);
         }
     }
 
-    public void Reset() { lock (_gate) _next = 0; }
+    /// <summary>Lets through what the time since the last look allows. Unused time is not saved up.</summary>
+    private void Advance()
+    {
+        double seconds = Stopwatch.GetElapsedTime(_clock).TotalSeconds;
+        _clock = Stopwatch.GetTimestamp();
+        _released = _limit <= 0 ? _asked : Math.Min(_asked, _released + _limit * seconds);
+    }
 }

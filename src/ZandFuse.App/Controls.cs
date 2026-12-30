@@ -220,17 +220,19 @@ public sealed partial class LinkLabels : StackPanel
         if (_item is { State: DownloadState.Completed } done)
         {
             double total = done.LinkBytes.Values.Sum();
-            if (total > 0) foreach (var (id, bytes) in done.LinkBytes.OrderByDescending(b => b.Value)) Add(id, $"{done.LinkNames.GetValueOrDefault(id, "?")} {bytes / total:P0}");
+            if (total > 0) foreach (var (id, bytes) in done.LinkBytes.OrderByDescending(b => b.Value)) Add(id, $"{NameOf(done, id)} {bytes / total:P0}");
         }
         else if (_item is { IsActive: true } now)
         {
             Dictionary<string, string> notes;
             lock (now.LinkNotes) notes = new(now.LinkNotes);
             foreach (var (id, speed) in now.LinkSpeeds)
-                Add(id, notes.TryGetValue(id, out var note) ? $"{now.LinkNames.GetValueOrDefault(id, "?")}: {note}" : $"{now.LinkNames.GetValueOrDefault(id, "?")} {Format.Speed(speed)} · {now.LinkConnections.GetValueOrDefault(id)} connections");
+                Add(id, notes.TryGetValue(id, out var note) ? $"{NameOf(now, id)}: {note}" : $"{NameOf(now, id)} {Format.Speed(speed)} · {now.LinkConnections.GetValueOrDefault(id)} connections");
         }
         Visibility = Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private static string NameOf(DownloadItem item, string id) => ZandFuse.Core.Links.Link.Shown(item.LinkNames.GetValueOrDefault(id, "?"));
 
     private void Add(string id, string text) => Children.Add(new StackPanel
     {

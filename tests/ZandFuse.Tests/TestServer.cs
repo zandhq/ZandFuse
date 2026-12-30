@@ -123,6 +123,9 @@ internal sealed class Rig : IAsyncDisposable
     public LinkMonitor Links { get; }
     public DownloadManager Manager { get; private set; }
     public ZandFuse.Core.Routing.RoutingConfig Config { get; set; } = new();
+    /// <summary>Bytes per line this month.</summary>
+    public ConcurrentDictionary<string, long> Used { get; } = new();
+    public long UsedBy(string link) => Used.GetValueOrDefault(link);
     private volatile Link[] _present;
     private readonly DownloadSettings _settings;
 
@@ -137,7 +140,7 @@ internal sealed class Rig : IAsyncDisposable
     }
 
     public static Link Fake(int i) => new() { Id = $"00000000-0000-0000-0000-00000000000{i + 1}", Name = $"Line {i + 1}", IPv4 = IPAddress.Parse($"127.0.0.{i + 2}"), IfIndex = 1 };
-    private DownloadManager Create() => new(Links, () => Config, _settings, Path.Combine(Folder, "state", "downloads.json"));
+    private DownloadManager Create() => new(Links, () => Config, _settings, Path.Combine(Folder, "state", "downloads.json"), UsedBy);
     public void Present(params int[] links) { _present = [.. links.Select(Fake)]; Links.Rescan(); }
     public async Task RestartAsync() { await Manager.DisposeAsync(); Manager = Create(); }
 

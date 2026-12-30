@@ -40,15 +40,17 @@ public sealed partial class SettingsPage : Page
         Item("Parallel parts per connection", "More can be faster with slow servers; some servers refuse too many", Number(s.Downloads.ConnectionsPerLink, 1, 32, v => Set(d => d with { ConnectionsPerLink = (int)v })));
         Item("Speed limit in MB/s", "For all downloads together. 0 means no limit.", Number(s.Downloads.SpeedLimit / 1e6, 0, 10_000, v => Set(d => d with { SpeedLimit = (long)(v * 1e6) })));
 
-        var from = new TimePicker { Time = s.Downloads.ScheduleFrom, ClockIdentifier = "24HourClock", MinWidth = 0, Width = 130 };
-        var to = new TimePicker { Time = s.Downloads.ScheduleTo, ClockIdentifier = "24HourClock", MinWidth = 0, Width = 130 };
+        var from = new TimePicker { Time = s.Downloads.ScheduleFrom, ClockIdentifier = "24HourClock", MinWidth = 0, Width = 170 };
+        var to = new TimePicker { Time = s.Downloads.ScheduleTo, ClockIdentifier = "24HourClock", MinWidth = 0, Width = 170 };
         AutomationProperties.SetName(from, "Start time");
         AutomationProperties.SetName(to, "End time");
         from.TimeChanged += (_, e) => Set(d => d with { ScheduleFrom = e.NewTime });
         to.TimeChanged += (_, e) => Set(d => d with { ScheduleTo = e.NewTime });
         var times = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { from, new TextBlock { Text = "to", VerticalAlignment = VerticalAlignment.Center }, to }, Visibility = s.Downloads.UseSchedule ? Visibility.Visible : Visibility.Collapsed };
-        Item("Only download at set hours", "Useful when your plan is free at night", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Children = { times, Toggle(s.Downloads.UseSchedule, v => { times.Visibility = v ? Visibility.Visible : Visibility.Collapsed; Set(d => d with { UseSchedule = v }); }) } });
-        Item("Offer copied links", "When you return to ZandFuse with file links on the clipboard, offer to download them", Toggle(s.WatchClipboard, v => Hub.Change(x => x with { WatchClipboard = v })));
+        var hours = Toggle(s.Downloads.UseSchedule, v => { times.Visibility = v ? Visibility.Visible : Visibility.Collapsed; Set(d => d with { UseSchedule = v }); });
+        AutomationProperties.SetName(hours, "Only download at set hours");
+        Item("Only download at set hours", "Useful when your plan is free at night", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Children = { times, hours } });
+        Item("Offer copied links", "When you open or return to ZandFuse with file links on the clipboard, offer to download them", Toggle(s.WatchClipboard, v => Hub.Change(x => x with { WatchClipboard = v })));
 
         Section("Browser");
         var extension = new Button { Content = "Set up" };

@@ -80,7 +80,9 @@ internal sealed class Host : IDisposable
     private readonly UsageLedger _usage;
     private readonly Steering _steering;
     private readonly SecurityIdentifier? _owner;
+    private readonly StuckApps _watch = new();
     private volatile List<AppTraffic> _apps = [];
+    private volatile IReadOnlyList<string> _stuck = [];
     private long _lastTake = Environment.TickCount64;
 
     public Host()
@@ -133,8 +135,40 @@ internal sealed class Host : IDisposable
         long now = Environment.TickCount64;
         double seconds = Math.Max(0.5, (now - _lastTake) / 1000.0);
         _lastTake = now;
-        _apps = _traffic.Take(seconds, address => _links.States.FirstOrDefault(s => s.Link.IPv4.Equals(address) || address.Equals(s.Link.IPv6))?.Link.Id);
+        var apps = _traffic.Take(seconds, LinkOf);
+        if (apps.Any(a => a.Tcp.Values.Sum() > 50_000)) CountOpen(apps);
+        KeepRecent(apps, now);
+        var (config, pool) = _steering.Now;
+        // Our own downloads pick their line themselves.
+        _stuck = _watch.Update(config, pool, apps.Where(a => !a.Path.StartsWith(AppContext.BaseDirectory, StringComparison.OrdinalIgnoreCase)));
+        _apps = apps;
         _usage.Update(_links.States);
+    }
+
+    private readonly Dictionary<string, (AppTraffic app, long seen)> _recent = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>An app that is silent for a moment stays in the list, with what was last known about its connections.</summary>
+    private void KeepRecent(List<AppTraffic> apps, long now)
+    {
+        for (int i = 0; i < apps.Count; i++)
+        {
+            if (apps[i].Open.Count == 0 && _recent.TryGetValue(apps[i].Path, out var before)) apps[i] = apps[i] with { Open = before.app.Open };
+            _recent[apps[i].Path] = (apps[i], now);
+        }
+        foreach (var (path, (app, seen)) in _recent.Where(r => r.Value.seen != now).ToList())
+        {
+            if (now - seen > 6000) _recent.Remove(path);
+            else apps.Add(app with { DownPerSecond = 0, UpPerSecond = 0, PerLink = app.PerLink.ToDictionary(l => l.Key, _ => 0L), Tcp = app.Tcp.ToDictionary(l => l.Key, _ => 0L) });
+        }
+    }
+
+    private string? LinkOf(IPAddress address) => _links.States.FirstOrDefault(s => s.Link.IPv4.Equals(address) || address.Equals(s.Link.IPv6))?.Link.Id;
+
+    private void CountOpen(List<AppTraffic> apps)
+    {
+        var byPath = apps.ToDictionary(a => a.Path, StringComparer.OrdinalIgnoreCase);
+        foreach (var c in Connections.Open())
+            if (_traffic.PathOf(c.Pid) is { } path && byPath.TryGetValue(path, out var app) && LinkOf(c.Local) is { } link) app.Open[link] = app.Open.GetValueOrDefault(link) + 1;
     }
 
     private async Task ListenAsync()
@@ -210,6 +244,12 @@ internal sealed class Host : IDisposable
                 _steering.Config = config;
                 WifiPolicy.Apply(config.KeepWifiWithCable);
                 return new PipeReply { Ok = true, Status = Status() };
+            case "reconnect" when request.App is { Length: > 0 and < 1000 } app:
+                int closed = _steering.Reconnect(app);
+                _watch.Tried(app);
+                _stuck = [.. _stuck.Where(s => !s.Equals(app, StringComparison.OrdinalIgnoreCase))];
+                Log.Write($"reconnect: closed {closed} connections of {Path.GetFileName(app)}");
+                return new PipeReply { Ok = true, Closed = closed, Status = Status() };
             default: return new PipeReply { Error = "Unknown request" };
         }
     }
@@ -220,7 +260,7 @@ internal sealed class Host : IDisposable
         return new RoutingStatus
         {
             Version = typeof(Host).Assembly.GetName().Version!.ToString(3),
-            Active = active, Combining = combining, PausedForVpn = vpn, Error = _steering.Error, Apps = _apps, MonthlyUse = _usage.Snapshot(),
+            Active = active, Combining = combining, PausedForVpn = vpn, Error = _steering.Error, Apps = _apps, MonthlyUse = _usage.Snapshot(), Stuck = [.. _stuck],
         };
     }
 

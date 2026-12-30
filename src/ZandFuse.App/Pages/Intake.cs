@@ -108,7 +108,7 @@ internal sealed class LinkChoice
 
     private void Fill()
     {
-        _usable = LinkPool.Usable(Hub.Links.States, Hub.Settings.Routing).Select(s => s.Link.Id).ToHashSet();
+        _usable = Hub.Usable.Select(s => s.Link.Id).ToHashSet();
         var states = Hub.Links.States.Where(s => s.Link.Kind != LinkKind.Vpn || s.Health == LinkHealth.Online).ToDictionary(s => s.Link.Id);
         foreach (string gone in _boxes.Keys.Where(id => !states.ContainsKey(id)).ToList()) { Panel.Children.Remove(_boxes[gone]); _boxes.Remove(gone); }
         foreach (var (id, s) in states)
@@ -116,7 +116,11 @@ internal sealed class LinkChoice
             if (!_boxes.TryGetValue(id, out var box))
             {
                 _boxes[id] = box = new CheckBox { MinWidth = 0 };
-                box.Click += (_, _) => _touched.Add(id);
+                box.Click += (_, _) =>
+                {
+                    _touched.Add(id);
+                    if (!_boxes.Values.Any(b => b.IsEnabled && b.IsChecked == true)) box.IsChecked = true; // a download needs at least one
+                };
                 Panel.Children.Add(box);
             }
             box.Content = s.Link.Title;

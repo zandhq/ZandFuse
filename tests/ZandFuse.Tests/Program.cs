@@ -83,12 +83,8 @@ internal static class Tests
         Check(AppIdentity.Key(@"C:\Python313\python.exe") != AppIdentity.Key(@"C:\Python312\python.exe"), "plain numbers are not versions");
     }
 
-    public static void New_connections_follow_link_weight()
+    public static void Destinations_keep_their_line()
     {
-        var picker = new WeightedPicker();
-        var count = new Dictionary<string, int> { ["a"] = 0, ["b"] = 0 };
-        for (int i = 0; i < 1000; i++) count[picker.Pick(["a", "b"], x => x, x => x == "a" ? 3.0 : 1.0)]++;
-        Check(Math.Abs(count["a"] - 750) < 10, $"a={count["a"]}");
         string[] two = ["a", "b"], three = ["a", "b", "c"];
         int moved = 0, wrong = 0;
         for (int i = 0; i < 2000; i++)
@@ -485,6 +481,290 @@ internal static class Tests
         }
     }
 
+    // ------------------------------------------------------------ options changed while downloads run
+
+    /// <summary>Bytes per second the server sends over the next moments. After slowing down, wait first: Windows still fills its buffers.</summary>
+    private static async Task<double> SpeedNow(TestServer s, int milliseconds = 1500) { long had = s.TotalBytes; var clock = Stopwatch.StartNew(); await Task.Delay(milliseconds); return (s.TotalBytes - had) / clock.Elapsed.TotalSeconds; }
+
+    private static async Task Until(Func<bool> done, string what, double seconds = 10)
+    {
+        for (var clock = Stopwatch.StartNew(); !done(); await Task.Delay(20)) Check(clock.Elapsed.TotalSeconds < seconds, "never: " + what);
+    }
+
+    public static async Task A_speed_limit_for_one_download_works_at_once()
+    {
+        using var server = new TestServer(60_000_000) { Ranges = false }; // no resume: stopping it would lose everything
+        server["127.0.0.2"].Rate.BytesPerSecond = server["127.0.0.3"].Rate.BytesPerSecond = 8_000_000;
+        await using var rig = new Rig();
+        var item = rig.Manager.Add(new NewDownload { Url = server.Url() });
+        await Until(() => item.Downloaded > 6_000_000, "start");
+        rig.Manager.LimitSpeed(item, 1_000_000);
+        await Task.Delay(2000);
+        long had = item.Downloaded;
+        double slow = await SpeedNow(server, 2500);
+        Check(slow < 1_700_000, $"still {slow / 1e6:F1} MB/s with a limit of 1");
+        Check(item.Downloaded >= had && server.Requests.Count <= 2, "started over");
+        rig.Manager.LimitSpeed(item, 0);
+        double fast = await SpeedNow(server);
+        Check(fast > 5_000_000, $"only {fast / 1e6:F1} MB/s after lifting the limit");
+    }
+
+    public static async Task A_changed_limit_for_a_paused_download_is_saved()
+    {
+        using var server = new TestServer(1_000_000);
+        await using var rig = new Rig();
+        var item = rig.Manager.Add(new NewDownload { Url = server.Url(), StartNow = false });
+        await Task.Delay(1500);
+        rig.Manager.LimitSpeed(item, 5_000_000);
+        await Task.Delay(1500);
+        Check(File.ReadAllText(Path.Combine(rig.Folder, "state", "downloads.json")).Contains("5000000"), "lost when the app is closed the hard way");
+    }
+
+    public static async Task The_shared_speed_limit_works_at_once()
+    {
+        using var server = new TestServer(80_000_000);
+        server["127.0.0.2"].Rate.BytesPerSecond = server["127.0.0.3"].Rate.BytesPerSecond = 8_000_000;
+        await using var rig = new Rig();
+        var item = rig.Manager.Add(new NewDownload { Url = server.Url() });
+        await Until(() => item.Downloaded > 6_000_000, "start");
+        rig.Manager.Settings = rig.Manager.Settings with { SpeedLimit = 1_000_000 };
+        await Task.Delay(2500);
+        double slow = await SpeedNow(server, 2500);
+        rig.Manager.Settings = rig.Manager.Settings with { SpeedLimit = 0 };
+        double fast = await SpeedNow(server);
+        Check(slow < 1_900_000 && fast > 9_000_000, $"{slow / 1e6:F1} MB/s with a limit of 1, {fast / 1e6:F1} without");
+    }
+
+    public static async Task Fewer_parts_per_connection_works_at_once()
+    {
+        using var server = new TestServer(80_000_000);
+        server["127.0.0.2"].Rate.BytesPerSecond = server["127.0.0.3"].Rate.BytesPerSecond = 5_000_000;
+        await using var rig = new Rig();
+        var item = rig.Manager.Add(new NewDownload { Url = server.Url() });
+        await Until(() => item.LinkConnections.Count == 2 && item.LinkConnections.Values.All(c => c >= 7), "eight parts");
+        rig.Manager.Settings = rig.Manager.Settings with { ConnectionsPerLink = 2 };
+        await Task.Delay(1500);
+        Check(item.LinkConnections.Values.All(c => c <= 2), "still " + string.Join(" and ", item.LinkConnections.Values));
+        rig.Manager.Settings = rig.Manager.Settings with { ConnectionsPerLink = 5 };
+        await Until(() => item.LinkConnections.Count == 2 && item.LinkConnections.Values.All(c => c == 5), "back to five");
+        Check(await rig.WaitAsync(item) == DownloadState.Completed, item.State + " " + item.Error);
+        await Same(server, item);
+    }
+
+    public static async Task Fewer_downloads_at_the_same_time_works_at_once()
+    {
+        using var server = new TestServer(12_000_000);
+        server["127.0.0.2"].Rate.BytesPerSecond = server["127.0.0.3"].Rate.BytesPerSecond = 4_000_000;
+        await using var rig = new Rig();
+        var items = Enumerable.Range(1, 3).Select(i => rig.Manager.Add(new NewDownload { Url = server.Url($"/{i}.bin") })).ToList();
+        await Until(() => items.All(i => i.Downloaded > 500_000), "three running");
+        rig.Manager.Settings = rig.Manager.Settings with { MaxActive = 1 };
+        await Until(() => items.Count(i => i.IsActive) == 1, "one left", 4);
+        Check(items[0].IsActive && items[1].State == DownloadState.Queued && items[1].Downloaded > 500_000, "the oldest goes on, the others wait with their progress: " + string.Join(", ", items.Select(i => $"{i.State} {i.Downloaded}")));
+        foreach (var i in items) { Check(await rig.WaitAsync(i) == DownloadState.Completed, i.State + " " + i.Error); await Same(server, i); }
+        Check(server.TotalBytes < 36_000_000 * 1.25, $"fetched {server.TotalBytes / 1e6:F0} MB for 36");
+    }
+
+    public static async Task Leaving_the_set_hours_stops_and_returning_continues()
+    {
+        using var server = new TestServer(24_000_000);
+        server["127.0.0.2"].Rate.BytesPerSecond = server["127.0.0.3"].Rate.BytesPerSecond = 4_000_000;
+        await using var rig = new Rig();
+        var item = rig.Manager.Add(new NewDownload { Url = server.Url() });
+        await Until(() => item.Downloaded > 3_000_000, "start");
+        var now = DateTime.Now.TimeOfDay;
+        TimeSpan Hour(double h) => TimeSpan.FromHours((now.TotalHours + h + 24) % 24);
+        rig.Manager.Settings = rig.Manager.Settings with { UseSchedule = true, ScheduleFrom = Hour(2), ScheduleTo = Hour(3) };
+        await Until(() => item.State == DownloadState.Queued, "waits for its hour", 4);
+        Check(item.Error is null && item.Downloaded > 3_000_000, $"{item.Error} {item.Downloaded}");
+        rig.Manager.Settings = rig.Manager.Settings with { ScheduleFrom = Hour(-1), ScheduleTo = Hour(1) };
+        Check(await rig.WaitAsync(item) == DownloadState.Completed, item.State + " " + item.Error);
+        await Same(server, item);
+        Check(new DownloadSettings { UseSchedule = true, ScheduleFrom = new(8, 0, 0), ScheduleTo = new(8, 0, 0) }.ScheduleOpen(new(12, 0, 0)), "the same start and end means all day, not never");
+    }
+
+    public static async Task A_connection_over_its_monthly_limit_is_left_alone()
+    {
+        using var server = new TestServer(30_000_000);
+        server["127.0.0.2"].Rate.BytesPerSecond = server["127.0.0.3"].Rate.BytesPerSecond = 6_000_000;
+        string a = Rig.Fake(0).Id, b = Rig.Fake(1).Id;
+        await using var rig = new Rig { Config = new RoutingConfig { Links = [new() { Id = b, MonthlyLimit = 5_000_000_000 }] } };
+        rig.Used[b] = 1_000_000_000;
+        var item = rig.Manager.Add(new NewDownload { Url = server.Url() });
+        await Until(() => server["127.0.0.3"].Bytes > 1_000_000, "both lines");
+        rig.Used[b] = 5_000_000_000; // reached in the middle of a download
+        await Task.Delay(700);
+        long had = server["127.0.0.3"].Bytes;
+        Check(await rig.WaitAsync(item) == DownloadState.Completed, item.State + " " + item.Error);
+        await Same(server, item);
+        Check(server["127.0.0.3"].Bytes - had < 200_000, $"another {(server["127.0.0.3"].Bytes - had) / 1e6:F1} MB went over the line");
+
+        long before = server["127.0.0.3"].Bytes;
+        item = rig.Manager.Add(new NewDownload { Url = server.Url("/chosen.bin"), LinkIds = [b] });
+        Check(await rig.WaitAsync(item) == DownloadState.Completed && server["127.0.0.3"].Bytes - before > 25_000_000, "a connection that was picked for this one download must work anyway");
+        rig.Config = rig.Config with { Links = [.. rig.Config.Links, new() { Id = a, Role = LinkRole.Off }] };
+        Check(LinkPool.Usable(rig.Links.States, rig.Config, rig.UsedBy).Count == 0 && LinkPool.WhyNone(rig.Links.States, rig.Config, rig.UsedBy) == NoLine.LimitReached, "says why nothing is left");
+        rig.Config = new RoutingConfig { Links = [new() { Id = a, Role = LinkRole.Off }, new() { Id = b, Role = LinkRole.Off }] };
+        Check(LinkPool.WhyNone(rig.Links.States, rig.Config, rig.UsedBy) == NoLine.SwitchedOff, "switched off is not offline");
+    }
+
+    public static async Task Connection_choices_apply_to_running_downloads()
+    {
+        using var server = new TestServer(60_000_000);
+        server["127.0.0.2"].Rate.BytesPerSecond = server["127.0.0.3"].Rate.BytesPerSecond = 6_000_000;
+        string a = Rig.Fake(0).Id, b = Rig.Fake(1).Id;
+        await using var rig = new Rig();
+        var item = rig.Manager.Add(new NewDownload { Url = server.Url() });
+        await Until(() => server["127.0.0.2"].Bytes > 2_000_000 && server["127.0.0.3"].Bytes > 2_000_000, "both lines");
+        foreach (var role in new[] { LinkRole.Off, LinkRole.Backup })
+        {
+            rig.Config = new RoutingConfig { Links = [new() { Id = b, Role = role }] };
+            await Task.Delay(500);
+            long had = server["127.0.0.3"].Bytes;
+            await Task.Delay(1200);
+            Check(server["127.0.0.3"].Bytes - had < 200_000, $"a line set to {role} is still used");
+        }
+        rig.Present(1); // only the backup is left
+        long backup = server["127.0.0.3"].Bytes;
+        await Until(() => server["127.0.0.3"].Bytes - backup > 2_000_000, "the backup takes over");
+        rig.Present(0, 1);
+        Check(await rig.WaitAsync(item) == DownloadState.Completed, item.State + " " + item.Error);
+        await Same(server, item);
+    }
+
+    public static async Task The_list_buttons_do_what_they_say()
+    {
+        using var server = new TestServer(6_000_000);
+        server["127.0.0.2"].Rate.BytesPerSecond = server["127.0.0.3"].Rate.BytesPerSecond = 3_000_000;
+        await using var rig = new Rig();
+        int n = rig.Manager.AddMany(Enumerable.Range(1, 5).Select(i => new NewDownload { Url = server.Url($"/{i}.bin") }));
+        await Until(() => rig.Manager.Items.Count(i => i.IsActive) == 3, "three running");
+        rig.Manager.PauseAll();
+        await Until(() => rig.Manager.Items.All(i => i.State == DownloadState.Paused), "all paused");
+        rig.Manager.ResumeAll();
+        foreach (var i in rig.Manager.Items) Check(await rig.WaitAsync(i) == DownloadState.Completed, i.State + " " + i.Error);
+        var bad = rig.Manager.Add(new NewDownload { Url = "http://127.0.0.1:9/none.zip" });
+        Check(await rig.WaitAsync(bad) == DownloadState.Failed, "must fail");
+        rig.Manager.RetryFailed();
+        Check(bad.State != DownloadState.Failed && bad.Error is null, "try again");
+        Check(await rig.WaitAsync(bad) == DownloadState.Failed, "must fail again");
+        var gone = rig.Manager.Items.First(i => i.State == DownloadState.Completed);
+        string keep = rig.Manager.Items.Last(i => i.State == DownloadState.Completed).FinalPath;
+        await rig.Manager.RemoveAsync(gone, true);
+        Check(!File.Exists(gone.FinalPath), "delete file");
+        rig.Manager.ClearCompleted();
+        Check(n == 5 && rig.Manager.Items.Count == 1 && File.Exists(keep), "clear finished keeps the files");
+        await rig.Manager.RemoveManyAsync(i => i.State == DownloadState.Failed);
+        Check(rig.Manager.Items.Count == 0 && !Directory.EnumerateFiles(rig.Folder, "*.zdpart").Any(), "remove failed leaves nothing behind");
+    }
+
+    public static async Task Sorting_and_folders_are_respected()
+    {
+        using var server = new TestServer(100_000);
+        await using var rig = new Rig(change: s => s with { SortIntoFolders = true });
+        async Task<string> Get(string name, string? folder = null) { var i = rig.Manager.Add(new NewDownload { Url = server.Url("/" + name), Folder = folder }); Check(await rig.WaitAsync(i) == DownloadState.Completed, i.State + " " + i.Error); return Path.GetRelativePath(rig.Folder, i.FinalPath); }
+        Check(await Get("a.mkv") == @"Video\a.mkv" && await Get("b.pdf") == @"Documents\b.pdf" && await Get("c.exe") == @"Programs\c.exe", "sorted by type");
+        Check(await Get("d.mkv", Path.Combine(rig.Folder, "mine")) == @"mine\d.mkv", "a chosen folder wins");
+        rig.Manager.Settings = rig.Manager.Settings with { SortIntoFolders = false };
+        Check(await Get("e.mkv") == "e.mkv", "sorting switched off");
+        string other = Path.Combine(rig.Folder, "elsewhere");
+        rig.Manager.Settings = rig.Manager.Settings with { Folder = other };
+        Check(await Get("f.mkv") == @"elsewhere\f.mkv", "another folder");
+    }
+
+    // ------------------------------------------------------------ sharing between lines
+
+    public static void Bunches_of_connections_meet_every_line()
+    {
+        foreach (double[] weights in new double[][] { [1, 1], [83, 22], [3, 1], [5, 3], [9, 1], [1, 7], [4, 2, 2], [1, 1, 1], [5, 3, 2, 1] })
+        {
+            var slots = PortShare.Slots(weights);
+            double total = weights.Sum();
+            for (int i = 0; i < weights.Length; i++) Check(Math.Abs(slots.Count(s => s == i) / (double)slots.Length - weights[i] / total) < 0.1, $"share of line {i} in {string.Join(':', weights)}: {string.Concat(slots)}");
+            foreach (int copies in new[] { 1, 2, 7 })
+            {
+                var ranges = PortShare.Ranges(slots, 49152, 16384, copies);
+                Check(ranges.Count * copies <= PortShare.MostRules, $"{ranges.Count} rules for {copies} apps");
+                Check(ranges.Zip(ranges.Skip(1)).All(p => p.First.to < p.Second.from) && ranges.All(r => r.from <= r.to && r.from >= 49152 && r.line != PortShare.Main(slots)), "ranges overlap");
+                if (copies > 1 || slots.Length > 8) continue;
+                var owner = Enumerable.Repeat(PortShare.Main(slots), 65536).ToArray();
+                foreach (var (line, from, to) in ranges) for (int p = from; p <= to; p++) owner[p] = line;
+                for (int start = 49152; start < 65536 - 8; start++) Check(owner[start..(start + 8)].Distinct().Count() == weights.Length, $"eight connections from port {start} miss a line with {string.Join(':', weights)}");
+            }
+        }
+        Check(PortShare.Slots([1000, 1]) is { Length: 32 } far && far.Count(s => s == 1) == 1, "a far slower line gets very little, but not nothing");
+        Check(PortShare.Slots([7]).All(s => s == 0) && PortShare.Ranges(PortShare.Slots([7]), 49152, 16384, 1).Count == 0, "one line needs no rules");
+        Check(!PortShare.WorthChanging(PortShare.Slots([83, 22]), [80, 25]) && PortShare.WorthChanging(PortShare.Slots([83, 22]), [40, 40]), "small changes are not worth new rules, big ones are");
+    }
+
+    public static async Task Checksums_are_understood_or_refused_at_once()
+    {
+        string sum = new('a', 64);
+        foreach (string text in new[] { sum, sum.ToUpperInvariant(), "  sha256:" + sum, sum + " *setup.exe", "SHA256 (setup.exe) = " + sum }) Check(DownloadManager.FindSha256(text) == sum, "not understood: " + text);
+        await using var rig = new Rig();
+        foreach (string text in new[] { "abc", new string('g', 64), new string('a', 63) })
+        {
+            bool refused = false;
+            try { rig.Manager.Add(new NewDownload { Url = "http://localhost/x.bin", Sha256 = text, StartNow = false }); } catch (DownloadException) { refused = true; }
+            Check(refused, "accepted: " + text);
+        }
+        Check(rig.Manager.Items.Count == 0, "nothing was added");
+    }
+
+    public static async Task New_connections_follow_what_the_lines_can_carry()
+    {
+        await using var rig = new Rig();
+        string a = Rig.Fake(0).Id, b = Rig.Fake(1).Id;
+        double Share(double fastA, double fastB) { var w = LinkPool.Weights(rig.Links.States, new RoutingConfig { Links = [new() { Id = a, MeasuredDown = fastA }, new() { Id = b, MeasuredDown = fastB }] }); return w[1] / w.Sum(); }
+        Check(Math.Abs(Share(80e6, 20e6) - 0.2) < 0.01, "measured lines share by speed");
+        Check(Math.Abs(Share(80e6, 0) - 0.2) < 0.01, "a line that was never measured is not written off");
+        Check(Math.Abs(Share(0, 0) - 0.5) < 0.01, "nothing known: equal");
+    }
+
+    public static void Names_of_networks_can_be_hidden()
+    {
+        try
+        {
+            Check(Link.Shown("Home 5G (Wi-Fi)") == "Home 5G (Wi-Fi)", "shown normally");
+            Link.HideNetworkNames = true;
+            Check(Link.Shown("Home 5G (Wi-Fi)") == "Wi-Fi" && Link.Shown("My (odd) name (Wi-Fi 2)") == "Wi-Fi 2" && Link.Shown("Ethernet 2") == "Ethernet 2", "names written down earlier are hidden too");
+        }
+        finally { Link.HideNetworkNames = false; }
+    }
+
+    public static void Apps_that_stay_on_one_line_are_noticed()
+    {
+        string a = Rig.Fake(0).Id, b = Rig.Fake(1).Id;
+        AppTraffic Steam(long onA, long onB, int openA, int openB) => new() { Path = @"C:\Steam\steam.exe", DownPerSecond = onA + onB, Tcp = new() { [a] = onA, [b] = onB }, Open = new() { [a] = openA, [b] = openB } };
+        var all = new RoutingConfig { Default = RouteTarget.Combined };
+        bool Seen(RoutingConfig c, AppTraffic t, int seconds, string[]? pool = null) { var w = new StuckApps(); IReadOnlyList<string> last = []; for (int i = 0; i < seconds; i++) last = w.Update(c, pool ?? [a, b], [t]); return last.Count == 1; }
+        Check(Seen(all, Steam(50_000_000, 0, 6, 0), 10), "six connections on one line");
+        Check(!Seen(all, Steam(50_000_000, 0, 6, 0), 3), "too early to tell");
+        Check(!Seen(all, Steam(50_000_000, 0, 1, 0), 10), "one connection can never be shared");
+        Check(!Seen(all, Steam(50_000_000, 9_000_000, 6, 2), 10), "already shared");
+        Check(!Seen(all, Steam(20_000, 0, 6, 0), 10), "nearly idle");
+        Check(!Seen(all, Steam(50_000_000, 0, 6, 0), 10, [a]), "only one line there");
+        Check(!Seen(new RoutingConfig(), Steam(50_000_000, 0, 6, 0), 10), "nobody asked for sharing");
+        var pinned = all with { Apps = [new AppRule { Path = @"C:\Steam\steam.exe", Target = RouteTarget.To(b) }] };
+        Check(Seen(pinned, Steam(50_000_000, 0, 1, 0), 10) && !Seen(pinned, Steam(0, 50_000_000, 0, 1), 10), "chosen for the other line");
+        Check(!Seen(pinned, Steam(50_000_000, 0, 1, 0), 10, [a]), "the chosen line is away, so another one is right");
+        // Bursts: busy for two seconds, silent for one, sometimes missing from the list altogether.
+        var bursts = new StuckApps();
+        bool Tick(RoutingConfig c, params AppTraffic[] t) => bursts.Update(c, [a, b], t).Count == 1;
+        for (int i = 0; i < 24; i++) if (i % 3 < 2) Tick(all, Steam(1_000_000, 0, 6, 0)); else if (i % 2 == 0) Tick(all); else Tick(all, Steam(0, 0, 6, 0));
+        Check(Tick(all), "a program that receives in bursts is noticed, and stays noticed through a pause");
+        Check(!Tick(all, Steam(1_000_000, 1_000_000, 3, 3)), "once it uses both lines the notice goes at once");
+        for (int i = 0; i < 9; i++) Tick(all, Steam(1_000_000, 0, 6, 0));
+        Check(!Tick(new RoutingConfig()), "sharing switched off: the notice goes at once");
+        for (int i = 0; i < 9; i++) Tick(all, Steam(1_000_000, 0, 6, 0));
+        for (int i = 0; i < 27; i++) Tick(all);
+        Check(!Tick(all), "a program that ended is forgotten");
+        var watch = new StuckApps();
+        for (int i = 0; i < 9; i++) watch.Update(all, [a, b], [Steam(50_000_000, 0, 6, 0)]);
+        watch.Tried(@"C:\Steam\steam.exe");
+        Check(!Enumerable.Range(0, 20).Any(_ => watch.Update(all, [a, b], [Steam(50_000_000, 0, 6, 0)]).Count > 0), "asked once, reconnecting did not help: leave it alone");
+        Check(Enumerable.Range(0, 9).Count(_ => watch.Update(pinned, [a, b], [Steam(50_000_000, 0, 6, 0)]).Count > 0) > 0, "another choice was made, so it is worth asking again");
+    }
     public static async Task A_stalled_line_is_replaced()
     {
         using var server = new TestServer(24_000_000);

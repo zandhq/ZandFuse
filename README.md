@@ -79,6 +79,8 @@ New versions show up inside the app. The installer is checked against GitHub's c
 - Some sites, such as banks, dislike a changing address. Give your browser one fixed connection on the Apps page if a site keeps signing you out.
 - A VPN that carries all traffic pauses sharing. Rules for single apps keep working.
 - A new choice applies to new connections. Calls and games that are already running are not cut. Only "No internet" cuts at once.
+- A big download that was already running, for example in Steam, stays on its old connection. ZandFuse notices and offers to reconnect that app. It asks first.
+- A monthly data limit counts for MultiNet and for downloads. The background service does the counting.
 - The last speed test also decides how MultiNet divides traffic, so test against the kind of server you use most.
 - A speed test runs at full speed for about 20 seconds. On a fast line that can be more than 1 GB, so keep it in mind on mobile data.
 - Rules live in memory only. Stop or remove the service and Windows is back to normal at once.
@@ -89,12 +91,12 @@ New versions show up inside the app. The installer is checked against GitHub's c
 
 Downloads: every part of a file is a separate request, and each one is bound to one connection. A part that stalls or loses its line moves to another. No service or admin rights are involved.
 
-Other apps: `ZandFuse.Service` uses the connection policies of the Windows Filtering Platform to pick the way out for each new connection. They are part of Windows 11, so there is no driver, no proxy and no virtual adapter. The window talks to the service through a pipe that only your account can open.
+Other apps: `ZandFuse.Service` uses the connection policies of the Windows Filtering Platform to pick the way out for each new connection. Windows numbers new connections one after another, and each of your lines gets its share of those numbers. So a program that opens eight at the same moment, like Steam, still uses all lines. The policies are part of Windows 11, so there is no driver, no proxy and no virtual adapter. The window talks to the service through a pipe that only your account can open.
 
 | Folder | Content |
 | --- | --- |
 | `src/ZandFuse.Core` | Connections, rules, download engine, updater |
-| `src/ZandFuse.Service` | Background service. `--selftest report.txt` checks routing on your PC (run as administrator) |
+| `src/ZandFuse.Service` | Background service. `--selftest report.txt` checks routing on your PC, also while ZandFuse is in use (run as administrator) |
 | `src/ZandFuse.App` | The app (WinUI 3) |
 | `extension` | Browser extension |
 | `setup`, `build.ps1` | Installer |

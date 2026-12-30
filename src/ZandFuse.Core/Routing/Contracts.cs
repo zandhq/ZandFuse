@@ -76,6 +76,9 @@ public sealed record RoutingConfig
     }
 }
 
+/// <summary>Why no link is left to use.</summary>
+public enum NoLine { NoInternet, SwitchedOff, LimitReached }
+
 /// <summary>Picks which links share the work, honouring roles, health and data limits.</summary>
 public static class LinkPool
 {
@@ -92,38 +95,159 @@ public static class LinkPool
         return normal.Count > 0 ? normal : [.. all.Where(s => Allowed(s, LinkRole.Backup))];
     }
 
-    /// <summary>Relative share of new connections: capacity, reduced while a link is already busy.</summary>
-    public static double Weight(LinkState s, RoutingConfig config)
+    public static NoLine WhyNone(IEnumerable<LinkState> states, RoutingConfig config, Func<string, long>? monthlyUse = null)
     {
-        double capacity = Math.Max(config.Preference(s.Link.Id).MeasuredDown, s.PeakDown);
-        capacity = Math.Clamp(capacity, 250_000, 1_000_000_000);
-        double busy = Math.Clamp(s.DownBytesPerSecond / capacity, 0, 1);
-        return capacity * (1 - 0.7 * busy);
+        var online = states.Where(s => s.Health == LinkHealth.Online && s.Link.Kind != LinkKind.Vpn).ToList();
+        if (online.Count == 0) return NoLine.NoInternet;
+        return online.All(s => config.Preference(s.Link.Id).Role == LinkRole.Off) ? NoLine.SwitchedOff : NoLine.LimitReached;
+    }
+
+    public static string Explain(NoLine why) => why switch
+    {
+        NoLine.SwitchedOff => "Every connection that is online is set to \"Don't use\" on the MultiNet page.",
+        NoLine.LimitReached => "Every connection that is online has reached its monthly data limit.",
+        _ => "No internet connection is available right now.",
+    };
+
+    /// <summary>Relative share of new connections for each of these links: capacity, reduced while a link is already busy.</summary>
+    public static List<double> Weights(IReadOnlyList<LinkState> pool, RoutingConfig config)
+    {
+        double Known(LinkState s) => Math.Clamp(Math.Max(config.Preference(s.Link.Id).MeasuredDown, s.PeakDown), 250_000, 1_000_000_000);
+        double best = pool.Count == 0 ? 0 : pool.Max(Known);
+        return [.. pool.Select(s =>
+        {
+            // A link nobody measured yet may only look slow because it was idle so far.
+            double capacity = config.Preference(s.Link.Id).MeasuredDown > 0 ? Known(s) : Math.Max(Known(s), best / 4);
+            return capacity * (1 - 0.7 * Math.Clamp(s.DownBytesPerSecond / capacity, 0, 1));
+        })];
     }
 }
 
-/// <summary>Smooth weighted round robin: proportional shares without long runs on one link.</summary>
-public sealed class WeightedPicker
+/// <summary>
+/// Windows numbers new connections one after another (local ports 50001, 50002, ...). Each line owns its share of
+/// these numbers, so connections spread by themselves, even a bunch that an app opens in the same instant.
+/// </summary>
+public static class PortShare
 {
-    private readonly Dictionary<string, double> _credit = [];
+    /// <summary>Windows looks through all of these for every new connection; 4000 take about 0.15 ms.</summary>
+    public const int MostRules = 6000;
 
-    public T Pick<T>(IReadOnlyList<T> items, Func<T, string> id, Func<T, double> weight)
+    /// <summary>The repeating pattern: which line owns each slot. No line is left out completely.</summary>
+    public static int[] Slots(IReadOnlyList<double> weights)
     {
-        double total = 0;
-        T best = items[0];
-        double bestCredit = double.MinValue;
-        foreach (var item in items)
+        int lines = weights.Count, period = 8;
+        double total = weights.Sum(w => Math.Max(1e-9, w));
+        var share = weights.Select(w => Math.Max(1e-9, w) / total).ToArray();
+        // A far slower line needs a longer pattern to get little enough.
+        while (period < 32 && (share.Min() * period < 0.75 || lines * 2 > period)) period *= 2;
+        period = Math.Max(period, lines);
+        var count = share.Select(s => Math.Max(1, (int)(s * period))).ToArray();
+        while (count.Sum() < period) count[Enumerable.Range(0, lines).MaxBy(i => share[i] * period - count[i])]++;
+        while (count.Sum() > period) count[Enumerable.Range(0, lines).Where(i => count[i] > 1).MaxBy(i => count[i] - share[i] * period)]--;
+
+        // Two rounds where possible, so that three or four connections meet both lines too.
+        int rounds = lines == 2 && count.Min() > 1 ? 2 : 1;
+        var slots = new List<int>();
+        for (int r = 0; r < rounds; r++)
+            for (int i = 0; i < lines; i++) slots.AddRange(Enumerable.Repeat(i, count[i] * (r + 1) / rounds - count[i] * r / rounds));
+        return [.. slots];
+    }
+
+    /// <summary>The line with most slots. It gets one rule for everything; only the others need rules per port.</summary>
+    public static int Main(int[] slots) => slots.GroupBy(s => s).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).First().Key;
+
+    /// <summary>Port ranges, both ends included, of every line but the main one.</summary>
+    /// <param name="copies">How many programs need their own set of these rules.</param>
+    public static List<(int line, ushort from, ushort to)> Ranges(int[] slots, int first, int count, int copies)
+    {
+        int main = Main(slots), runs = Enumerable.Range(0, slots.Length).Count(i => slots[i] != main && (i == 0 || slots[i - 1] != slots[i]));
+        int wide = Math.Max(1, (int)Math.Ceiling((double)count / slots.Length * runs * copies / Math.Max(slots.Length * copies, MostRules - slots.Length * copies)));
+        var ranges = new List<(int, ushort, ushort)>();
+        for (int at = 0, end; at < count; at = end)
         {
-            double w = Math.Max(1e-9, weight(item));
-            total += w;
-            double credit = _credit.GetValueOrDefault(id(item)) + w;
-            _credit[id(item)] = credit;
-            if (credit > bestCredit) { bestCredit = credit; best = item; }
+            int line = slots[at / wide % slots.Length];
+            for (end = at + 1; end < count && slots[end / wide % slots.Length] == line; end++) { }
+            if (line != main) ranges.Add((line, (ushort)(first + at), (ushort)(first + end - 1)));
         }
-        _credit[id(best)] -= total;
-        // Weights move with load; keep stale credit from dominating after a big change.
-        foreach (var key in _credit.Keys.ToArray()) _credit[key] = Math.Clamp(_credit[key], -2 * total, 2 * total);
-        return best;
+        return ranges;
+    }
+
+    /// <summary>True when the pattern no longer fits what the lines can carry now.</summary>
+    public static bool WorthChanging(int[] slots, IReadOnlyList<double> weights)
+    {
+        double total = weights.Sum(w => Math.Max(1e-9, w));
+        return Enumerable.Range(0, weights.Count).Any(i =>
+        {
+            double now = slots.Count(s => s == i) / (double)slots.Length, wanted = weights[i] / total;
+            return Math.Abs(now - wanted) > 0.1 || (now > 2.5 * wanted && now > 0.04) || wanted > 2.5 * now;
+        });
+    }
+}
+
+/// <summary>
+/// An open connection cannot move to another line. This notices apps whose connections are older than the choice
+/// that applies to them now, so the person can have them reconnect.
+/// </summary>
+public sealed class StuckApps
+{
+    private const int Enough = 16, Most = 28, Gone = 8;
+    private const long Busy = 500_000;
+    private static readonly long Rest = (long)TimeSpan.FromMinutes(30).TotalMilliseconds;
+
+    private enum Seen { Fine, Quiet, Stuck }
+
+    // Two points for every second on the wrong line, one less for every quiet second: eight busy seconds are enough.
+    // Downloads arrive in bursts, and Steam pauses while it writes to the disk, so a short silence says little.
+    private readonly Dictionary<string, (int points, bool shown, long speed)> _watched = [];
+    private readonly Dictionary<string, (long at, RouteTarget target)> _tried = [];
+    private RoutingConfig _config = new();
+
+    /// <summary>The app was made to reconnect. If that changes nothing, it chooses its line itself: do not ask again soon, unless the person chooses something else for it.</summary>
+    public void Tried(string path) { lock (_watched) { _tried[path] = (Environment.TickCount64, _config.Apps.LastOrDefault(a => AppIdentity.Key(a.Path) == AppIdentity.Key(path))?.Target ?? _config.Default); _watched.Remove(path); } }
+
+    /// <summary>Call once a second. <paramref name="pool"/> are the lines that share the work. Returns paths, the busiest first.</summary>
+    public IReadOnlyList<string> Update(RoutingConfig config, IReadOnlyCollection<string> pool, IEnumerable<AppTraffic> apps)
+    {
+        lock (_watched) return Look(config, pool, apps);
+    }
+
+    private IReadOnlyList<string> Look(RoutingConfig config, IReadOnlyCollection<string> pool, IEnumerable<AppTraffic> apps)
+    {
+        _config = config;
+        var rules = config.Apps.GroupBy(a => AppIdentity.Key(a.Path)).ToDictionary(g => g.Key, g => g.Last().Target);
+        var now = apps.GroupBy(a => a.Path).ToDictionary(g => g.Key, g => g.First());
+        foreach (string path in now.Keys.Union(_watched.Keys).ToList())
+        {
+            var target = rules.GetValueOrDefault(AppIdentity.Key(path), config.Default);
+            if (_tried.TryGetValue(path, out var last)) if (last.target == target && Environment.TickCount64 - last.at < Rest) continue; else _tried.Remove(path);
+            var app = now.GetValueOrDefault(path) ?? new AppTraffic { Path = path };
+            var (points, shown, speed) = _watched.GetValueOrDefault(path);
+            switch (Judge(target, pool, app))
+            {
+                case Seen.Fine: _watched.Remove(path); continue;
+                case Seen.Stuck: points = Math.Min(points + 2, Most); speed = app.Tcp.Values.Sum(); break;
+                default: points--; break;
+            }
+            shown = points >= Enough || shown && points > Gone;
+            if (points <= 0) _watched.Remove(path); else _watched[path] = (points, shown, speed);
+        }
+        return [.. _watched.Where(w => w.Value.shown).OrderByDescending(w => w.Value.speed).Select(w => w.Key)];
+    }
+
+    private static Seen Judge(RouteTarget target, IReadOnlyCollection<string> pool, AppTraffic app)
+    {
+        long all = app.Tcp.Values.Sum();
+        switch (target.Kind)
+        {
+            case TargetKind.Combined:
+                if (pool.Count < 2 || app.Open.Count(o => o.Value > 0) > 1) return Seen.Fine;
+                // A single connection can never be shared, and two may be a coincidence.
+                return all >= Busy && app.Open.Values.Sum() >= 3 ? Seen.Stuck : Seen.Quiet;
+            case TargetKind.Link when pool.Contains(target.LinkId!):
+                long wrong = app.Tcp.Where(t => t.Key != target.LinkId && app.Open.GetValueOrDefault(t.Key) > 0).Sum(t => t.Value);
+                return wrong >= Busy / 5 ? Seen.Stuck : all >= Busy / 5 ? Seen.Fine : Seen.Quiet;
+            default: return Seen.Fine;
+        }
     }
 }
 
@@ -175,6 +299,10 @@ public sealed record AppTraffic
     public long UpPerSecond { get; init; }
     /// <summary>Link id → bytes per second, both directions.</summary>
     public Dictionary<string, long> PerLink { get; init; } = [];
+    /// <summary>The part of it that belongs to connections (TCP), which stay on their link until they close.</summary>
+    public Dictionary<string, long> Tcp { get; init; } = [];
+    /// <summary>Link id → open connections to the internet. Only filled in for busy apps.</summary>
+    public Dictionary<string, int> Open { get; init; } = [];
 }
 
 public sealed record RoutingStatus
@@ -188,12 +316,16 @@ public sealed record RoutingStatus
     public List<AppTraffic> Apps { get; init; } = [];
     /// <summary>Link id → bytes this month.</summary>
     public Dictionary<string, long> MonthlyUse { get; init; } = [];
+    /// <summary>Programs whose open connections are older than the choice that applies to them now, the busiest first.</summary>
+    public List<string> Stuck { get; init; } = [];
 }
 
 public sealed record PipeRequest
 {
     public string Op { get; init; } = "status";
     public RoutingConfig? Config { get; init; }
+    /// <summary>For "reconnect": the program whose open connections are closed, so that it opens new ones.</summary>
+    public string? App { get; init; }
 }
 
 public sealed record PipeReply
@@ -201,6 +333,8 @@ public sealed record PipeReply
     public bool Ok { get; init; }
     public string? Error { get; init; }
     public RoutingStatus? Status { get; init; }
+    /// <summary>How many connections "reconnect" closed.</summary>
+    public int Closed { get; init; }
 }
 
 public static class Json

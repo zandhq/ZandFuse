@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Shapes;
 using ZandFuse.Core.Downloads;
+using ZandFuse.Core.Routing;
 using Windows.ApplicationModel.DataTransfer;
 
 namespace ZandFuse.App.Pages;
@@ -11,7 +12,7 @@ namespace ZandFuse.App.Pages;
 public sealed partial class DownloadRow(DownloadItem item) : Row
 {
     private string _name = "", _status = "", _glyph = "", _mainGlyph = "", _mainName = "";
-    private (DownloadState, string?, long, long?, string, bool) _last;
+    private (DownloadState, string?, long, long?, string, bool, bool) _last;
     private int _tick;
 
     public DownloadItem Item { get; } = item;
@@ -29,7 +30,7 @@ public sealed partial class DownloadRow(DownloadItem item) : Row
     public void Refresh(bool open)
     {
         var i = Item;
-        var now = (i.State, i.Error, i.Downloaded, i.Size, i.FileName, open);
+        var now = (i.State, i.Error, i.Downloaded, i.Size, i.FileName, open, Hub.Settings.HideNames);
         if (!i.IsActive && now == _last) return;
         _last = now;
         Name = i.FileName;
@@ -46,7 +47,7 @@ public sealed partial class DownloadRow(DownloadItem item) : Row
         {
             DownloadState.Downloading => $"{(i.Size is null ? "" : $"{i.Progress:P0} · ")}{size} · {Format.Speed(i.Speed)}" + (i.Remaining is { } t ? $" · {Format.Time(t)} left" : ""),
             DownloadState.Connecting => "Connecting...",
-            DownloadState.WaitingForInternet => $"Waiting for internet · {size}",
+            DownloadState.WaitingForInternet => $"{Waiting(i)} · {size}",
             DownloadState.Verifying => "Checking the file...",
             DownloadState.Queued => open ? "Waiting for its turn" : $"Starts at {Hub.Settings.Downloads.ScheduleFrom:hh\\:mm}",
             DownloadState.Paused => $"Paused · {size}" + (i.Probed && !i.Resumable ? " · this server cannot resume, it will start over" : ""),
@@ -55,6 +56,13 @@ public sealed partial class DownloadRow(DownloadItem item) : Row
         };
         Tick++;
     }
+
+    private static string Waiting(DownloadItem i) => i.LinkIds is { Count: > 0 } ? "Waiting for the chosen connection" : Hub.Downloads.WhyNone switch
+    {
+        NoLine.SwitchedOff => "Waiting: every connection is set to \"Don't use\"",
+        NoLine.LimitReached => "Waiting: the monthly data limit is reached",
+        _ => "Waiting for internet",
+    };
 }
 
 public sealed partial class DownloadsPage : Page
@@ -164,7 +172,7 @@ public sealed partial class DownloadsPage : Page
             foreach (var (text, value) in new[] { ("No limit", 0L), ("500 KB/s", 500_000), ("1 MB/s", 1_000_000), ("5 MB/s", 5_000_000), ("10 MB/s", 10_000_000) })
             {
                 var r = new RadioMenuFlyoutItem { Text = text, GroupName = "limit", IsChecked = item.SpeedLimit == value };
-                r.Click += (_, _) => { item.SpeedLimit = value; if (item.IsActive) { Hub.Downloads.Pause(item); _ = ResumeSoon(item); } };
+                r.Click += (_, _) => Hub.Downloads.LimitSpeed(item, value);
                 limit.Items.Add(r);
             }
             menu.Items.Add(limit);
@@ -173,12 +181,6 @@ public sealed partial class DownloadsPage : Page
         if (item.State == DownloadState.Completed) Add("Remove from list", "\uE711", () => _ = Hub.Downloads.RemoveAsync(item, false));
         Add(item.State == DownloadState.Completed ? "Delete file..." : "Cancel and remove...", "\uE74D", () => _ = ConfirmRemoveAsync(item));
         menu.ShowAt((FrameworkElement)sender);
-    }
-
-    private static async Task ResumeSoon(DownloadItem item)
-    {
-        for (int i = 0; i < 50 && item.State != DownloadState.Paused; i++) await Task.Delay(100);
-        Hub.Downloads.Resume(item);
     }
 
     private async Task ConfirmRemoveAsync(DownloadItem item)

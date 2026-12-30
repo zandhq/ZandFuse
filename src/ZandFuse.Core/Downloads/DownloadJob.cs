@@ -76,7 +76,6 @@ internal sealed partial class DownloadJob(DownloadItem item, LinkHttp http, Func
     {
         item.Error = null;
         item.State = DownloadState.Connecting;
-        _own.BytesPerSecond = item.SpeedLimit;
 
         while (pool(item).Count == 0) { item.State = DownloadState.WaitingForInternet; await Task.Delay(1000, ct).ConfigureAwait(false); }
         item.State = DownloadState.Connecting;
@@ -154,6 +153,7 @@ internal sealed partial class DownloadJob(DownloadItem item, LinkHttp http, Func
     {
         var usable = pool(item);
         long now = Environment.TickCount64;
+        _own.BytesPerSecond = item.SpeedLimit; // also wakes up whoever is waiting under the old one
         bool ramp = now - lastRamp > 400;
         if (ramp) lastRamp = now;
         int wanted = Math.Clamp(item.ConnectionsPerLink ?? connectionsPerLink(), 1, 32);
@@ -175,6 +175,8 @@ internal sealed partial class DownloadJob(DownloadItem item, LinkHttp http, Func
                 item.LinkNames[state.Link.Id] = state.Link.Title;
                 if (!item.LinkSlots.Contains(state.Link.Id)) item.LinkSlots.Add(state.Link.Id);
             }
+            // Fewer parts were chosen in the settings: the rest of their pieces goes to the others.
+            foreach (var w in work.Workers.Where(w => !w.stop.IsCancellationRequested).Skip(wanted)) w.stop.Cancel();
             if (work.Refused is not null || now < work.PauseUntil) continue;
             if (ramp && work.Target < wanted) work.Target++;
             int limit = (int)Math.Min(Math.Min(Math.Min(work.Target, wanted), work.Cap), Math.Max(1, remaining / (512 << 10) / Math.Max(1, usable.Count) + 1));
@@ -275,8 +277,7 @@ internal sealed partial class DownloadJob(DownloadItem item, LinkHttp http, Func
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new IOException("The connection stalled."); }
                 if (n == 0) throw new IOException("The server closed the connection early.");
                 idle.CancelAfter(Timeout.Infinite);
-                await shared.TakeAsync(n, ct).ConfigureAwait(false);
-                await _own.TakeAsync(n, ct).ConfigureAwait(false);
+                await ThrottleAsync(n, ct).ConfigureAwait(false);
 
                 int mine = _map.Reserve(segment, n);
                 if (mine == 0) return; // taken over by a faster link
@@ -293,6 +294,13 @@ internal sealed partial class DownloadJob(DownloadItem item, LinkHttp http, Func
                 if (complete) return;
             }
         }
+    }
+
+    private async ValueTask ThrottleAsync(int bytes, CancellationToken ct)
+    {
+        _own.BytesPerSecond = item.SpeedLimit; // may change while we run
+        await shared.TakeAsync(bytes, ct).ConfigureAwait(false);
+        await _own.TakeAsync(bytes, ct).ConfigureAwait(false);
     }
 
     private void Paint(long at, int bytes, int slot)
@@ -347,8 +355,7 @@ internal sealed partial class DownloadJob(DownloadItem item, LinkHttp http, Func
                         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new IOException("The connection stalled."); }
                         if (n == 0) break;
                         idle.CancelAfter(Timeout.Infinite);
-                        await shared.TakeAsync(n, ct).ConfigureAwait(false);
-                        await _own.TakeAsync(n, ct).ConfigureAwait(false);
+                        await ThrottleAsync(n, ct).ConfigureAwait(false);
                         await RandomAccess.WriteAsync(_file!, buffer.AsMemory(0, n), item.Downloaded, ct).ConfigureAwait(false);
                         item.Downloaded += n;
                         item.LinkBytes[link.Id] = item.Downloaded;

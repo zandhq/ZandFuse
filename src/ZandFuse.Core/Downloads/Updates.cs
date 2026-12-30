@@ -14,7 +14,7 @@ public sealed record NewVersion(Version Version, string Notes, Uri Installer, lo
 /// Finds and fetches new versions from the project's GitHub releases. Every request is tried the way Windows would
 /// send it first (that respects a VPN or proxy), then over each connection by itself.
 /// </summary>
-public sealed class Updates(LinkMonitor links, Func<RoutingConfig> config, string folder, Uri feed)
+public sealed class Updates(LinkMonitor links, Func<RoutingConfig> config, string folder, Uri feed, Func<string, long>? monthlyUse = null)
 {
     public const string InstallerName = "ZandFuse-Setup.exe";
     private const int MostNotes = 6000;
@@ -97,7 +97,7 @@ public sealed class Updates(LinkMonitor links, Func<RoutingConfig> config, strin
         catch (Exception e) when (e is HttpRequestException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested)) { last = e; }
 
         using var bound = new LinkHttp();
-        foreach (var link in LinkPool.Usable(links.States, config()))
+        foreach (var link in LinkPool.Usable(links.States, config(), monthlyUse))
             try
             {
                 using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -132,9 +132,9 @@ public sealed class Updates(LinkMonitor links, Func<RoutingConfig> config, strin
         File.Delete(file);
 
         string? problem = null;
-        await using (var engine = new DownloadManager(links, config, new DownloadSettings { Folder = own, SortIntoFolders = false, MaxActive = 1 }, Path.Combine(own, "download.json")))
+        await using (var engine = new DownloadManager(links, config, new DownloadSettings { Folder = own, SortIntoFolders = false, MaxActive = 1 }, Path.Combine(own, "download.json"), monthlyUse))
         {
-            var item = engine.Items.FirstOrDefault(i => i.Url == v.Installer.AbsoluteUri && i.ExpectedSha256 == v.Sha256 && i.FileName == InstallerName);
+            var item = engine.Items.FirstOrDefault(i => i.Url == v.Installer.AbsoluteUri && string.Equals(i.ExpectedSha256, v.Sha256, StringComparison.OrdinalIgnoreCase) && i.FileName == InstallerName);
             if (item is null)
             {
                 foreach (var other in engine.Items) await engine.RemoveAsync(other, false).ConfigureAwait(false);

@@ -90,7 +90,7 @@ internal sealed class ServerPicker
     {
         _asking?.Cancel();
         var mine = _asking = new CancellationTokenSource();
-        var links = LinkPool.Usable(Hub.Links.States, Hub.Settings.Routing).Select(s => s.Link).ToList();
+        var links = Hub.Usable.Select(s => s.Link).ToList();
         if (links.Count == 0) return;
         await Task.WhenAll(SpeedServers.All(Hub.Settings.OwnServers).ToList().Select(async server =>
         {
