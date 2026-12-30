@@ -483,8 +483,8 @@ internal static class Tests
 
     // ------------------------------------------------------------ options changed while downloads run
 
-    /// <summary>Bytes per second the server sends over the next moments. After slowing down, wait first: Windows still fills its buffers.</summary>
-    private static async Task<double> SpeedNow(TestServer s, int milliseconds = 1500) { long had = s.TotalBytes; var clock = Stopwatch.StartNew(); await Task.Delay(milliseconds); return (s.TotalBytes - had) / clock.Elapsed.TotalSeconds; }
+    /// <summary>Bytes per second the download receives. Not what the server sends: after slowing down, Windows first fills the buffers of every connection.</summary>
+    private static async Task<double> SpeedNow(DownloadItem i, int milliseconds = 1500) { long had = i.Downloaded; var clock = Stopwatch.StartNew(); await Task.Delay(milliseconds); return (i.Downloaded - had) / clock.Elapsed.TotalSeconds; }
 
     private static async Task Until(Func<bool> done, string what, double seconds = 10)
     {
@@ -499,13 +499,13 @@ internal static class Tests
         var item = rig.Manager.Add(new NewDownload { Url = server.Url() });
         await Until(() => item.Downloaded > 6_000_000, "start");
         rig.Manager.LimitSpeed(item, 1_000_000);
-        await Task.Delay(2000);
+        await Task.Delay(500);
         long had = item.Downloaded;
-        double slow = await SpeedNow(server, 2500);
-        Check(slow < 1_700_000, $"still {slow / 1e6:F1} MB/s with a limit of 1");
+        double slow = await SpeedNow(item, 2500);
+        Check(slow is > 500_000 and < 1_700_000, $"{slow / 1e6:F1} MB/s with a limit of 1");
         Check(item.Downloaded >= had && server.Requests.Count <= 2, "started over");
         rig.Manager.LimitSpeed(item, 0);
-        double fast = await SpeedNow(server);
+        double fast = await SpeedNow(item);
         Check(fast > 5_000_000, $"only {fast / 1e6:F1} MB/s after lifting the limit");
     }
 
@@ -528,11 +528,11 @@ internal static class Tests
         var item = rig.Manager.Add(new NewDownload { Url = server.Url() });
         await Until(() => item.Downloaded > 6_000_000, "start");
         rig.Manager.Settings = rig.Manager.Settings with { SpeedLimit = 1_000_000 };
-        await Task.Delay(2500);
-        double slow = await SpeedNow(server, 2500);
+        await Task.Delay(500);
+        double slow = await SpeedNow(item, 2500);
         rig.Manager.Settings = rig.Manager.Settings with { SpeedLimit = 0 };
-        double fast = await SpeedNow(server);
-        Check(slow < 1_900_000 && fast > 9_000_000, $"{slow / 1e6:F1} MB/s with a limit of 1, {fast / 1e6:F1} without");
+        double fast = await SpeedNow(item);
+        Check(slow is > 500_000 and < 1_700_000 && fast > 9_000_000, $"{slow / 1e6:F1} MB/s with a limit of 1, {fast / 1e6:F1} without");
     }
 
     public static async Task Fewer_parts_per_connection_works_at_once()
